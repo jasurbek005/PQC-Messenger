@@ -1,0 +1,33 @@
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+secrets/
+private_keys/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# Android
+.gradle/
+.idea/
+local.properties
+**/build/
+*.apk
+*.aab
+
+# OS and editor
+.DS_Store
+*.swp
+*~

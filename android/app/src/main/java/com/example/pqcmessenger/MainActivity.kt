@@ -1,5 +1,6 @@
 package com.example.pqcmessenger
 
+import android.content.Intent
 import android.os.Bundle
 import android.widget.Button
 import android.widget.Toast
@@ -19,7 +20,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.newChatButton).setOnClickListener {
-            Toast.makeText(this, "Yangi suhbat funksiyasi tayyorlanmoqda", Toast.LENGTH_SHORT).show()
+            startActivity(Intent(this, ChatActivity::class.java))
         }
     }
 }

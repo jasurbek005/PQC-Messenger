@@ -40,7 +40,8 @@ class SessionEncryption {
 
     fun encrypt(
         sessionKey: ByteArray,
-        plaintext: ByteArray
+        plaintext: ByteArray,
+        aad: ByteArray = ByteArray(0)
     ): ByteArray {
         require(sessionKey.size == KEY_SIZE)
 
@@ -54,12 +55,15 @@ class SessionEncryption {
             GCMParameterSpec(TAG_BITS, iv)
         )
 
+        cipher.updateAAD(aad)
+
         return iv + cipher.doFinal(plaintext)
     }
 
     fun decrypt(
         sessionKey: ByteArray,
-        encrypted: ByteArray
+        encrypted: ByteArray,
+        aad: ByteArray = ByteArray(0)
     ): ByteArray {
         require(sessionKey.size == KEY_SIZE)
         require(encrypted.size >= IV_SIZE + TAG_BITS / 8)
@@ -76,6 +80,8 @@ class SessionEncryption {
             SecretKeySpec(sessionKey, "AES"),
             GCMParameterSpec(TAG_BITS, iv)
         )
+
+        cipher.updateAAD(aad)
 
         return cipher.doFinal(ciphertext)
     }

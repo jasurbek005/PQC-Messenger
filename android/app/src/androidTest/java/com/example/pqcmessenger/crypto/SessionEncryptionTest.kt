@@ -95,4 +95,68 @@ class SessionEncryptionTest {
             // Authentication failure is expected.
         }
     }
+
+    @Test
+    fun correctAadDecryptsSuccessfully() {
+        val session = SessionEncryption()
+        val key = ByteArray(32)
+        SecureRandom().nextBytes(key)
+
+        val aad = "conversation-123".toByteArray()
+        val message = "Salom PQC!".toByteArray()
+
+        val encrypted = session.encrypt(key, message, aad)
+        val decrypted = session.decrypt(key, encrypted, aad)
+
+        assertArrayEquals(message, decrypted)
+    }
+
+    @Test
+    fun incorrectAadIsRejected() {
+        val session = SessionEncryption()
+        val key = ByteArray(32)
+        SecureRandom().nextBytes(key)
+
+        val encrypted = session.encrypt(
+            key,
+            "Maxfiy xabar".toByteArray(),
+            "conversation-A".toByteArray()
+        )
+
+        try {
+            session.decrypt(
+                key,
+                encrypted,
+                "conversation-B".toByteArray()
+            )
+            fail("Incorrect AAD must be rejected")
+        } catch (expected: AEADBadTagException) {
+            // Expected authentication failure.
+        }
+    }
+
+    @Test
+    fun wrongKeyWithCorrectAadIsRejected() {
+        val session = SessionEncryption()
+        val random = SecureRandom()
+
+        val key1 = ByteArray(32)
+        val key2 = ByteArray(32)
+        random.nextBytes(key1)
+        random.nextBytes(key2)
+
+        val aad = "session-001".toByteArray()
+        val encrypted = session.encrypt(
+            key1,
+            "Private message".toByteArray(),
+            aad
+        )
+
+        try {
+            session.decrypt(key2, encrypted, aad)
+            fail("Wrong key must be rejected")
+        } catch (expected: AEADBadTagException) {
+            // Expected authentication failure.
+        }
+    }
 }

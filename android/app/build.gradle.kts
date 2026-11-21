@@ -43,6 +43,7 @@ android {
 
 
 dependencies {
+    implementation("org.bouncycastle:bcprov-jdk18on:1.83")
     implementation(libs.androidx.activity.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.constraintlayout)

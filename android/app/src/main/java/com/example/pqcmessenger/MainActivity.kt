@@ -116,7 +116,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             setOnLongClickListener {
-                showRenameDialog(conversation)
+                showConversationMenu(conversation)
                 true
             }
         }
@@ -129,6 +129,52 @@ class MainActivity : AppCompatActivity() {
         }
 
         container.addView(item, params)
+    }
+
+    private fun showConversationMenu(conversation: ConversationEntity) {
+        val options = arrayOf(
+            "Nomini o'zgartirish",
+            "Suhbatni o'chirish"
+        )
+
+        AlertDialog.Builder(this)
+            .setTitle(conversation.title)
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> showRenameDialog(conversation)
+                    1 -> showDeleteDialog(conversation)
+                }
+            }
+            .show()
+    }
+
+    private fun showDeleteDialog(conversation: ConversationEntity) {
+        AlertDialog.Builder(this)
+            .setTitle("Suhbatni o'chirish")
+            .setMessage(
+                "'${conversation.title}' suhbati va uning barcha " +
+                "xabarlari o'chiriladi. Davom etasizmi?"
+            )
+            .setNegativeButton("Bekor qilish", null)
+            .setPositiveButton("O'chirish") { _, _ ->
+                lifecycleScope.launch {
+                    try {
+                        repository.deleteConversation(conversation.id)
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Suhbat o'chirildi",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } catch (e: Exception) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Suhbatni o'chirib bo'lmadi",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+            .show()
     }
 
     private fun showRenameDialog(conversation: ConversationEntity) {

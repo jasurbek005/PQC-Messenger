@@ -1,6 +1,7 @@
 package com.example.pqcmessenger.data
 
 import android.content.Context
+import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -8,9 +9,11 @@ import java.util.UUID
 
 class ConversationRepository(context: Context) {
 
-    private val dao = DatabaseProvider
-        .getDatabase(context)
-        .conversationDao()
+    private val database = DatabaseProvider.getDatabase(context)
+
+    private val dao = database.conversationDao()
+
+    private val messageDao = database.messageDao()
 
     fun getAllConversations(): Flow<List<ConversationEntity>> {
         return dao.getAllConversations()
@@ -46,5 +49,13 @@ class ConversationRepository(context: Context) {
                     updatedAt = System.currentTimeMillis()
                 )
             )
+        }
+
+    suspend fun deleteConversation(id: String) =
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                messageDao.deleteConversationMessages(id)
+                dao.deleteConversation(id)
+            }
         }
 }

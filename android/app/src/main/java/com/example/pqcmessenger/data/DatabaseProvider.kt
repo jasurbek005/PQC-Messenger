@@ -2,6 +2,7 @@ package com.example.pqcmessenger.data
 
 import android.content.Context
 import androidx.room.Room
+import com.example.pqcmessenger.data.migration.MIGRATION_1_2
 
 object DatabaseProvider {
 
@@ -14,9 +15,10 @@ object DatabaseProvider {
                 context.applicationContext,
                 AppDatabase::class.java,
                 "pqc_messenger.db"
-            ).build().also {
-                instance = it
-            }
+            )
+                .addMigrations(MIGRATION_1_2)
+                .build()
+                .also { instance = it }
         }
     }
 }

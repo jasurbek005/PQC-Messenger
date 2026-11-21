@@ -1,0 +1,32 @@
+package com.example.pqcmessenger.data.migration
+
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+
+val MIGRATION_1_2 = object : Migration(1, 2) {
+
+    override fun migrate(db: SupportSQLiteDatabase) {
+
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS conversations (
+                id TEXT NOT NULL PRIMARY KEY,
+                title TEXT NOT NULL,
+                createdAt INTEGER NOT NULL,
+                updatedAt INTEGER NOT NULL
+            )
+        """.trimIndent())
+
+        db.execSQL("""
+            INSERT INTO conversations (
+                id, title, createdAt, updatedAt
+            )
+            SELECT
+                conversationId,
+                'Oldingi suhbat',
+                MIN(timestamp),
+                MAX(timestamp)
+            FROM messages
+            GROUP BY conversationId
+        """.trimIndent())
+    }
+}

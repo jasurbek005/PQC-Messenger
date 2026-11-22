@@ -30,3 +30,16 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
         """.trimIndent())
     }
 }
+
+
+val MIGRATION_2_3 = object : Migration(2, 3) {
+
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS replay_states (
+                sessionId TEXT NOT NULL PRIMARY KEY,
+                lastCounter INTEGER NOT NULL
+            )
+        """.trimIndent())
+    }
+}

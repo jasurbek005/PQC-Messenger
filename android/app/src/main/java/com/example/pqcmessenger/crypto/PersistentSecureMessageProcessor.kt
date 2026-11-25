@@ -2,6 +2,7 @@ package com.example.pqcmessenger.crypto
 
 import com.example.pqcmessenger.data.ReplayStateDao
 import java.nio.ByteBuffer
+import javax.crypto.AEADBadTagException
 
 class PersistentSecureMessageProcessor(
     private val replayDao: ReplayStateDao,
@@ -33,11 +34,15 @@ class PersistentSecureMessageProcessor(
             packet.counter
         )
 
-        val plaintext = encryption.decrypt(
-            key,
-            packet.ciphertext,
-            aad
-        )
+        val plaintext = try {
+            encryption.decrypt(
+                key,
+                packet.ciphertext,
+                aad
+            )
+        } catch (e: AEADBadTagException) {
+            return null
+        }
 
         val accepted = replayDao.acceptCounter(
             packet.sessionId,

@@ -7,9 +7,10 @@ import androidx.room.RoomDatabase
     entities = [
         MessageEntity::class,
         ConversationEntity::class,
-        ReplayStateEntity::class
+        ReplayStateEntity::class,
+        OutgoingCounterEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -19,4 +20,6 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun conversationDao(): ConversationDao
 
     abstract fun replayStateDao(): ReplayStateDao
+
+    abstract fun outgoingCounterDao(): OutgoingCounterDao
 }

@@ -43,3 +43,16 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
         """.trimIndent())
     }
 }
+
+
+val MIGRATION_3_4 = object : Migration(3, 4) {
+
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS outgoing_counters (
+                sessionId TEXT NOT NULL PRIMARY KEY,
+                nextCounter INTEGER NOT NULL
+            )
+        """.trimIndent())
+    }
+}

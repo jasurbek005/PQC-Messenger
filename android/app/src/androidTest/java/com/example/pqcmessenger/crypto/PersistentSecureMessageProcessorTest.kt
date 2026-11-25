@@ -11,7 +11,6 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
-import javax.crypto.AEADBadTagException
 
 @RunWith(AndroidJUnit4::class)
 class PersistentSecureMessageProcessorTest {
@@ -112,12 +111,10 @@ class PersistentSecureMessageProcessorTest {
                 tampered.ciphertext.lastIndex
             ] = (tampered.ciphertext.last().toInt() xor 1).toByte()
 
-            try {
+            assertNull(
+                "Tampered ciphertext must fail authentication",
                 receiver.decrypt(key, tampered)
-                fail("Tampered ciphertext must fail authentication")
-            } catch (_: AEADBadTagException) {
-                // Expected authentication failure.
-            }
+            )
 
             assertNull(
                 db.replayStateDao()
@@ -128,6 +125,14 @@ class PersistentSecureMessageProcessorTest {
                 "hello".toByteArray(),
                 receiver.decrypt(key, valid)
             )
+
+            assertEquals(
+                5L,
+                db.replayStateDao()
+                    .getLastCounter("session-auth")
+            )
+
+            assertNull(receiver.decrypt(key, valid))
         } finally {
             db.close()
             context.deleteDatabase(dbName)

@@ -156,6 +156,41 @@ Requirements:
 - Signed release artifacts
 - Independent security review
 
+## ADR-013: Composite Hybrid Identity Signatures
+
+Status: Implemented primitive; protocol integration pending
+
+Decision:
+- MLDSA65-Ed25519-SHA512 composite signatures
+- RFC 10073 raw key and signature formats
+- Bouncy Castle 1.83 lightweight primitives
+- Strict AND verification
+- Independent component key generation
+- Encapsulated composite key objects
+- No global security provider modification
+
+Rationale:
+- Post-quantum and classical signature combination
+- RFC verification vector interoperability
+- Android JCA composite provider compatibility findings
+- Explicit input length and context validation
+
+Restrictions:
+- No standalone reuse of component keys
+- No component fallback or downgrade
+- No signing and KEM key reuse
+- No assumption of quantum SUF-CMA security
+- No private key persistence until storage design review
+- No E2EE claim based on this primitive alone
+
+Validation:
+- 52 distinct Android HybridIdentity test methods passed
+- Full application regression passed: 351/351 tests
+- Independent security review pending
+
+Reference:
+- docs/hybrid_identity_security.md
+
 ## Open Questions
 
 Q-01: Which authenticated PQC messaging protocol?

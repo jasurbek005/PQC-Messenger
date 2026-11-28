@@ -24,6 +24,18 @@ from integrated_crypto_v1 import (
 from reference_v1 import header
 
 
+class EphemeralCleanupError(RuntimeError):
+    """Provider cleanup outcome is uncertain."""
+
+    def __init__(self, private_handle):
+        super().__init__("Ephemeral cleanup unresolved")
+        self.private_handle = private_handle
+
+
+class EphemeralGenerationError(RuntimeError):
+    """Provider generation outcome is uncertain."""
+
+
 @dataclass(frozen=True, repr=False)
 class M1Candidate:
     context: ContextIdentity
@@ -42,9 +54,14 @@ def build_m1(adapter, context, identity_handle):
     if context.role is not Role.INITIATOR:
         raise ValueError("Initiator role required")
 
-    public_key, private_handle = (
-        adapter.generate_ephemeral()
-    )
+    try:
+        public_key, private_handle = (
+            adapter.generate_ephemeral()
+        )
+    except BaseException as exc:
+        raise EphemeralGenerationError(
+            "Ephemeral generation unresolved"
+        ) from exc
 
     success = False
 
@@ -111,7 +128,12 @@ def build_m1(adapter, context, identity_handle):
 
     finally:
         if not success and private_handle is not None:
-            adapter.destroy_ephemeral(private_handle)
+            try:
+                adapter.destroy_ephemeral(private_handle)
+            except BaseException as exc:
+                raise EphemeralCleanupError(
+                    private_handle
+                ) from exc
 
 
 def verify_m1(adapter, context, frame):

@@ -18,9 +18,18 @@ from integrated_v1 import (
 )
 
 from integrated_crypto_v1 import CryptoAdapter
+from integrated_m3_v1 import M3Candidate, build_m3
+from integrated_initiator_admission_v1 import (
+    InitiatorAdmissionStore,
+    authenticate_m2,
+)
 from integrated_retirement_v1 import RetirementRegistry
 from integrated_admission_v1 import AdmissionStore
-from integrated_m1_v1 import build_m1
+from integrated_m1_v1 import (
+    build_m1,
+    EphemeralCleanupError,
+    EphemeralGenerationError,
+)
 
 
 def monotonic_ms():
@@ -57,16 +66,23 @@ class InitiatorCoordinator:
         self._clock = clock
         self._registry = RetirementRegistry()
         self._candidates = {}
+        self._m3_candidates = {}
         self._lock = Lock()
         self._blocked = False
+        self._last_ms = 0
+        self._quarantine = {}
 
     def _now(self):
-        return require_integer(
+        now = require_integer(
             self._clock(),
-            0,
+            self._last_ms,
             MAX_REVISION,
             "time"
         )
+
+        self._last_ms = now
+
+        return now
 
     def _current_revision(self, peer):
         row = self._store.trust_snapshot(peer)
@@ -115,6 +131,7 @@ class InitiatorCoordinator:
             ticket = None
             candidate = None
             success = False
+            ownership_uncertain = False
 
             try:
                 reservation_attempted = True
@@ -197,13 +214,46 @@ class InitiatorCoordinator:
 
                 return "M1_STAGED", handle
 
+            except EphemeralCleanupError as exc:
+                ownership_uncertain = True
+                self._blocked = True
+
+                self._quarantine[
+                    context.replay_key
+                ] = exc.private_handle
+
+                raise
+
+            except EphemeralGenerationError:
+                ownership_uncertain = True
+                self._blocked = True
+
+                self._quarantine[
+                    context.replay_key
+                ] = None
+
+                raise
+
             finally:
-                if not success:
+                if not success and not ownership_uncertain:
                     try:
+                        self._candidates.pop(
+                            context.replay_key, None
+                        )
+
                         if candidate is not None:
+
+                            self._quarantine[
+                                context.replay_key
+                            ] = candidate.ephemeral_handle
+
                             self._adapter.destroy_ephemeral(
                                 candidate.ephemeral_handle
                             )
+
+                            del self._quarantine[
+                                context.replay_key
+                            ]
 
                         cancelled = self._registry.cancel(
                             handle
@@ -261,13 +311,535 @@ class InitiatorCoordinator:
                         self._blocked = True
                         raise
 
+    def receive_m2(self, handle, frame):
+        """Authenticate M2 and stage M3.
+
+        Synchronous research coordinator.
+        No network publication or session activation.
+        """
+
+        from integrated_v1 import (
+            ProtocolState,
+            OperationState,
+        )
+
+        with self._lock:
+
+            if self._blocked:
+                return "COORDINATOR_BLOCKED"
+
+            if not isinstance(
+                self._store,
+                InitiatorAdmissionStore,
+            ):
+                return "UNSUPPORTED_STORE"
+
+            snapshot = self._registry.snapshot(handle)
+
+            if snapshot is None:
+                return "NOT_FOUND"
+
+            state, operation, _, revision, deadline = snapshot
+
+            if (
+                state is not ProtocolState.WAIT_M2
+                or operation is not OperationState.IDLE
+            ):
+                return "INVALID_STATE"
+
+            context = handle.context
+            key = context.replay_key
+
+            original = self._candidates.get(key)
+
+            if (
+                original is None
+                or original.context != context
+                or original.ephemeral_handle is None
+                or key in self._m3_candidates
+                or key in self._quarantine
+            ):
+                self._blocked = True
+
+                raise RuntimeError(
+                    "M2 ownership unresolved"
+                )
+
+            ticket = None
+            secret = None
+            candidate = None
+            keep_context = False
+            destruction_uncertain = False
+            private_destroyed = False
+
+            def inspect_admission():
+                return self._store.inspect_m2_admission(
+                    context,
+                    revision,
+                    original.frame,
+                    frame,
+                    deadline,
+                    self._now,
+                )
+
+            def destroy_original():
+
+                nonlocal destruction_uncertain
+                nonlocal private_destroyed
+
+                destruction_uncertain = True
+
+                self._quarantine[key] = (
+                    original.ephemeral_handle
+                )
+
+                del self._candidates[key]
+
+                self._adapter.destroy_ephemeral(
+                    original.ephemeral_handle
+                )
+
+                private_destroyed = True
+
+                del self._quarantine[key]
+
+                destruction_uncertain = False
+
+            try:
+
+                if self._now() >= deadline:
+                    return "EXPIRED"
+
+                if self._current_revision(
+                    context.peer_identity
+                ) != revision:
+                    return "UNTRUSTED"
+
+                status, authenticated = authenticate_m2(
+                    self._store,
+                    self._adapter,
+                    context,
+                    revision,
+                    original.frame,
+                    frame,
+                    deadline,
+                    self._now,
+                )
+
+                if status in (
+                    "INVALID_FRAME",
+                    "AUTHENTICATION_FAILED",
+                ):
+
+                    gate = self._store.inspect_m1_publication(
+                        context,
+                        revision,
+                        original.frame,
+                        deadline,
+                        self._now,
+                    )
+
+                    if gate != "PREREQUISITES_MET":
+                        return gate
+
+                    keep_context = True
+                    return status
+
+                if status != "AUTHENTICATED":
+                    return status
+
+                if (
+                    authenticated is None
+                    or authenticated.context != context
+                    or authenticated.revision != revision
+                    or authenticated.m1 != original.frame
+                    or authenticated.frame != frame
+                    or authenticated.deadline_ms != deadline
+                ):
+                    raise RuntimeError(
+                        "Authenticated M2 binding mismatch"
+                    )
+
+                ticket = self._registry.issue(
+                    handle,
+                    self._now(),
+                    revision,
+                )
+
+                if ticket is None:
+                    return "TICKET_REJECTED"
+
+                if (
+                    ticket.expected_state
+                    is not ProtocolState.WAIT_M2
+                    or ticket.deadline_ms != deadline
+                ):
+                    raise RuntimeError(
+                        "M2 ticket binding mismatch"
+                    )
+
+                gate = inspect_admission()
+
+                if gate != "PREREQUISITES_MET":
+                    return gate
+
+                if self._current_revision(
+                    context.peer_identity
+                ) != revision:
+                    return "UNTRUSTED"
+
+                if self._now() >= deadline:
+                    return "EXPIRED"
+
+                secret = self._adapter.decapsulate(
+                    original.ephemeral_handle,
+                    authenticated.frame[76:1196],
+                )
+
+                require_bytes(
+                    secret, 32, "shared secret"
+                )
+
+                gate = inspect_admission()
+
+                if gate != "PREREQUISITES_MET":
+                    return gate
+
+                status, candidate = build_m3(
+                    self._adapter,
+                    context,
+                    original.frame,
+                    authenticated.frame,
+                    secret,
+                )
+
+                secret = None
+
+                current = self._current_revision(
+                    context.peer_identity
+                )
+
+                if current != revision:
+                    return "UNTRUSTED"
+
+                if not self._registry.complete(
+                    handle,
+                    ticket,
+                    self._now(),
+                    current,
+                ):
+                    return "COMPLETION_REJECTED"
+
+                if status == "INVALID_MACR":
+
+                    if candidate is not None:
+                        raise RuntimeError(
+                            "Unexpected invalid MacR candidate"
+                        )
+
+                    gate = inspect_admission()
+
+                    if gate != "PREREQUISITES_MET":
+                        return gate
+
+                    if not self._registry.discard_ready(
+                        handle, ticket
+                    ):
+                        raise RuntimeError(
+                            "Candidate discard unresolved"
+                        )
+
+                    keep_context = True
+
+                    return "INVALID_MACR"
+
+                if status != "M3_BUILT":
+                    return status
+
+                if (
+                    type(candidate) is not M3Candidate
+                    or candidate.context != context
+                    or candidate.m1 != original.frame
+                    or candidate.m2 != frame
+                ):
+                    raise RuntimeError(
+                        "M3 candidate binding mismatch"
+                    )
+
+                gate = self._store.inspect_m3_staging(
+                    context,
+                    revision,
+                    candidate.m1,
+                    candidate.m2,
+                    candidate.frame,
+                    deadline,
+                    self._now,
+                )
+
+                if gate != "PREREQUISITES_MET":
+                    return gate
+
+                destroy_original()
+
+                gate = self._store.inspect_m3_staging(
+                    context,
+                    revision,
+                    candidate.m1,
+                    candidate.m2,
+                    candidate.frame,
+                    deadline,
+                    self._now,
+                )
+
+                if gate != "PREREQUISITES_MET":
+                    return gate
+
+                current = self._current_revision(
+                    context.peer_identity
+                )
+
+                if current != revision:
+                    return "UNTRUSTED"
+
+                if not self._registry.advance(
+                    handle,
+                    ticket,
+                    self._now(),
+                    current,
+                ):
+                    return "TRANSITION_REJECTED"
+
+                self._m3_candidates[key] = candidate
+
+                keep_context = True
+
+                return "M3_STAGED"
+
+            finally:
+
+                secret = None
+
+                if not keep_context:
+
+                    candidate = None
+
+                    try:
+
+                        self._m3_candidates.pop(
+                            key, None
+                        )
+
+                        if destruction_uncertain:
+                            self._blocked = True
+
+                        else:
+
+                            cancelled = self._registry.cancel(
+                                handle
+                            )
+
+                            if cancelled == "WAIT_WORKER":
+
+                                if not self._registry.worker_returned(
+                                    handle, ticket
+                                ):
+                                    raise RuntimeError(
+                                        "Worker acknowledgement failed"
+                                    )
+
+                            elif cancelled != "ABORT_PENDING":
+
+                                raise RuntimeError(
+                                    "Cancellation unresolved"
+                                )
+
+                            if not private_destroyed:
+                                destroy_original()
+
+                            result = self._store.abort_reservation(
+                                context, revision
+                            )
+
+                            if result not in (
+                                "ABORTED",
+                                "ALREADY_ABORTED",
+                            ):
+                                raise RuntimeError(
+                                    "Durable abort unresolved"
+                                )
+
+                            retired = self._registry.retire_aborted(
+                                handle,
+                                self._store,
+                            )
+
+                            if retired != "RETIRED":
+                                raise RuntimeError(
+                                    "Registry retirement unresolved"
+                                )
+
+                    except BaseException:
+
+                        self._blocked = True
+
+                        raise
+
     def snapshot(self, handle):
         with self._lock:
             return self._registry.snapshot(handle)
 
     def staged_count(self):
         with self._lock:
-            return len(self._candidates)
+            return (
+                len(self._candidates)
+                + len(self._m3_candidates)
+            )
+
+    def m3_staged_count(self):
+        with self._lock:
+            return len(self._m3_candidates)
+
+    def cancel_staged(self, handle):
+        """Cancel an idle WAIT_M2 or WAIT_M4 context.
+
+        Synchronous research coordinator only.
+        Running worker cancellation is not supported.
+        """
+
+        from integrated_v1 import (
+            ProtocolState,
+            OperationState,
+        )
+
+        with self._lock:
+
+            if self._blocked:
+                return "COORDINATOR_BLOCKED"
+
+            snapshot = self._registry.snapshot(
+                handle
+            )
+
+            if snapshot is None:
+                return "NOT_FOUND"
+
+            state, operation, _, revision, _ = snapshot
+
+            if (
+                state not in (
+                    ProtocolState.WAIT_M2,
+                    ProtocolState.WAIT_M4,
+                )
+                or operation is not OperationState.IDLE
+            ):
+                return "INVALID_STATE"
+
+            context = handle.context
+            key = context.replay_key
+
+            candidate = self._candidates.get(key)
+            m3_candidate = self._m3_candidates.get(key)
+
+            if state is ProtocolState.WAIT_M2:
+
+                valid = (
+                    candidate is not None
+                    and candidate.context == context
+                    and candidate.ephemeral_handle is not None
+                    and m3_candidate is None
+                    and key not in self._quarantine
+                )
+
+            else:
+
+                valid = (
+                    candidate is None
+                    and type(m3_candidate) is M3Candidate
+                    and m3_candidate.context == context
+                    and key not in self._quarantine
+                )
+
+            if not valid:
+                self._blocked = True
+
+                raise RuntimeError(
+                    "Staged handshake ownership unresolved"
+                )
+
+            try:
+
+                cancelled = self._registry.cancel(
+                    handle
+                )
+
+                if cancelled != "ABORT_PENDING":
+                    raise RuntimeError(
+                        "Cancellation unresolved"
+                    )
+
+                if state is ProtocolState.WAIT_M2:
+
+                    self._quarantine[key] = (
+                        candidate.ephemeral_handle
+                    )
+
+                    del self._candidates[key]
+
+                    self._adapter.destroy_ephemeral(
+                        candidate.ephemeral_handle
+                    )
+
+                    del self._quarantine[key]
+
+                    candidate = None
+
+                else:
+
+                    # WAIT_M4 owns no ephemeral handle.
+                    # Drop logical ownership of M3 and keys.
+                    # Python bytes cannot be reliably wiped.
+                    del self._m3_candidates[key]
+
+                    m3_candidate = None
+
+                result = self._store.abort_reservation(
+                    context,
+                    revision,
+                )
+
+                if result not in (
+                    "ABORTED",
+                    "ALREADY_ABORTED",
+                ):
+                    raise RuntimeError(
+                        "Durable abort unresolved"
+                    )
+
+                retired = self._registry.retire_aborted(
+                    handle,
+                    self._store,
+                )
+
+                if retired != "RETIRED":
+                    raise RuntimeError(
+                        "Registry retirement unresolved"
+                    )
+
+                return "ABORTED"
+
+            except BaseException:
+
+                self._blocked = True
+
+                raise
+
+    def registry_count(self):
+        with self._lock:
+            return self._registry.count()
+
+    def quarantine_count(self):
+        with self._lock:
+            return len(self._quarantine)
 
     def pending_count(self):
         return self._store.pending_count()

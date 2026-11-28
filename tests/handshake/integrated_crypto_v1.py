@@ -55,6 +55,27 @@ class CryptoAdapter(ABC):
 
     @abstractmethod
     def decapsulate(self, private_handle, ciphertext):
+        """Borrow a live ephemeral private handle.
+
+        Return exactly 32 immutable shared-secret bytes.
+
+        Ownership remains with the caller.
+        Decapsulation must not consume, destroy,
+        replace or invalidate the private handle.
+
+        Successful return must leave the handle
+        reusable for another authorized attempt.
+
+        Invalid MacR is handled by the coordinator.
+        It must not require generating a new key.
+
+        Provider exceptions are fatal to the current
+        handshake. The coordinator must resolve
+        ownership and cleanup before retirement.
+
+        This contract does not guarantee physical
+        zeroization or provider conformance.
+        """
         raise NotImplementedError
 
     @abstractmethod

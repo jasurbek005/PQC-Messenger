@@ -81,3 +81,14 @@ def cancel_for_abort(registry, handle, ticket, revision):
 
     if registry.snapshot(handle) != expected:
         raise RuntimeError("Abort state mismatch")
+
+    verified = registry.verify_abort_binding(
+        handle,
+        state,
+        operation,
+        revision,
+        deadline,
+    )
+
+    if verified is not True:
+        raise RuntimeError("Abort ownership unresolved")

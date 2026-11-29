@@ -312,6 +312,31 @@ class ContextRegistry:
 
             return True
 
+    def verify_abort_binding(
+        self,
+        handle,
+        expected_state,
+        expected_operation,
+        expected_revision,
+        expected_deadline,
+    ):
+        """Verify logical abort ownership under registry lock."""
+        with self._lock:
+            entry = self._find(handle)
+
+            if entry is None:
+                return False
+
+            return (
+                entry.state is expected_state
+                and entry.status is OperationState.ABORT_PENDING
+                and entry.ticket is None
+                and entry.operation == expected_operation
+                and entry.revision == expected_revision
+                and entry.deadline_ms == expected_deadline
+            )
+
+
     def snapshot(self, handle):
         with self._lock:
             entry = self._find(handle)

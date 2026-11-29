@@ -65,6 +65,17 @@ class AcknowledgementRegression:
             if scenario == "valid":
                 return original_worker(handle, ticket)
 
+            if scenario == "retained_ticket":
+                with registry._lock:
+                    entry = registry._find(handle)
+
+                    self.assertIsNotNone(entry)
+                    self.assertIs(entry.ticket, ticket)
+
+                    entry.status = OperationState.ABORT_PENDING
+
+                return True
+
             if scenario == "exception":
                 raise RuntimeError(
                     "Injected acknowledgement failure"
@@ -85,6 +96,7 @@ class AcknowledgementRegression:
             "integer": "Worker acknowledgement failed",
             "string": "Worker acknowledgement failed",
             "false_success": "Abort state mismatch",
+            "retained_ticket": "Abort ownership unresolved",
             "exception": "Injected acknowledgement failure",
         }[scenario]
 
@@ -182,16 +194,39 @@ class AcknowledgementRegression:
                 self.coordinator.registry_count(), 1
             )
 
+            expected_status = (
+                OperationState.ABORT_PENDING
+                if scenario == "retained_ticket"
+                else OperationState.CANCEL_PENDING
+            )
+
             self.assertEqual(
                 registry.snapshot(handle),
                 (
                     self.expected_state,
-                    OperationState.CANCEL_PENDING,
+                    expected_status,
                     ticket.operation,
                     ticket.revision,
                     ticket.deadline_ms,
                 ),
             )
+
+            if scenario == "retained_ticket":
+                with registry._lock:
+                    entry = registry._find(handle)
+                    self.assertIsNotNone(entry)
+                    self.assertIs(entry.ticket, ticket)
+
+                self.assertIs(
+                    registry.verify_abort_binding(
+                        handle,
+                        self.expected_state,
+                        ticket.operation,
+                        ticket.revision,
+                        ticket.deadline_ms,
+                    ),
+                    False,
+                )
 
             self.assertEqual(
                 self.store.replay_state(handle.context),
@@ -228,6 +263,9 @@ class AcknowledgementRegression:
 
     def test_07_worker_exception(self):
         self.check_acknowledgement("exception")
+
+    def test_08_retained_worker_ticket(self):
+        self.check_acknowledgement("retained_ticket")
 
 
 class InitiatorM1Acknowledgement(

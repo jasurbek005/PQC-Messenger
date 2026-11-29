@@ -24,6 +24,7 @@ from integrated_initiator_admission_v1 import (
     authenticate_m2,
 )
 from integrated_retirement_v1 import RetirementRegistry
+from integrated_worker_cleanup_v1 import cancel_for_abort
 from integrated_admission_v1 import AdmissionStore
 from integrated_m1_v1 import (
     build_m1,
@@ -237,16 +238,23 @@ class InitiatorCoordinator:
             finally:
                 if not success and not ownership_uncertain:
                     try:
+                        if candidate is not None:
+                            self._quarantine[
+                                context.replay_key
+                            ] = candidate.ephemeral_handle
+
+                        cancel_for_abort(
+                            self._registry,
+                            handle,
+                            ticket,
+                            revision,
+                        )
+
                         self._candidates.pop(
                             context.replay_key, None
                         )
 
                         if candidate is not None:
-
-                            self._quarantine[
-                                context.replay_key
-                            ] = candidate.ephemeral_handle
-
                             self._adapter.destroy_ephemeral(
                                 candidate.ephemeral_handle
                             )
@@ -254,26 +262,6 @@ class InitiatorCoordinator:
                             del self._quarantine[
                                 context.replay_key
                             ]
-
-                        cancelled = self._registry.cancel(
-                            handle
-                        )
-
-                        if cancelled == "WAIT_WORKER":
-                            if not self._registry.worker_returned(
-                                handle, ticket
-                            ):
-                                raise RuntimeError(
-                                    "Worker acknowledgement failed"
-                                )
-
-                        if cancelled not in (
-                            "WAIT_WORKER",
-                            "ABORT_PENDING"
-                        ):
-                            raise RuntimeError(
-                                "Cancellation unresolved"
-                            )
 
                         if reserved:
                             result = self._store.abort_reservation(
@@ -634,24 +622,12 @@ class InitiatorCoordinator:
 
                         else:
 
-                            cancelled = self._registry.cancel(
-                                handle
+                            cancel_for_abort(
+                                self._registry,
+                                handle,
+                                ticket,
+                                revision,
                             )
-
-                            if cancelled == "WAIT_WORKER":
-
-                                if not self._registry.worker_returned(
-                                    handle, ticket
-                                ):
-                                    raise RuntimeError(
-                                        "Worker acknowledgement failed"
-                                    )
-
-                            elif cancelled != "ABORT_PENDING":
-
-                                raise RuntimeError(
-                                    "Cancellation unresolved"
-                                )
 
                             if not private_destroyed:
                                 destroy_original()

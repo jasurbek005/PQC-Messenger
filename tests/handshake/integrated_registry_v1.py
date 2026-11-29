@@ -186,6 +186,25 @@ class ContextRegistry:
 
             return True
 
+    def owns_ready(self, handle, ticket):
+        """Check exact READY ticket ownership.
+
+        Structural ownership only, not authentication.
+        Expiry and revocation do not prevent cleanup.
+        """
+
+        if type(ticket) is not OperationTicket:
+            return False
+
+        with self._lock:
+            entry = self._find(handle)
+
+            return (
+                entry is not None
+                and entry.status is OperationState.READY
+                and entry.ticket is ticket
+            )
+
     def discard_ready(self, handle, ticket):
         """Discard a candidate without extending deadline."""
 

@@ -1,0 +1,186 @@
+"""Strict worker cancellation contract regression."""
+
+import unittest
+
+from unittest.mock import patch
+
+from integrated_v1 import (
+    ContextIdentity,
+    Role,
+    ProtocolState,
+    OperationState,
+)
+
+from integrated_registry_v1 import ContextRegistry
+
+from integrated_worker_cleanup_v1 import (
+    cancel_for_abort,
+)
+
+
+class WorkerCleanupRegression(unittest.TestCase):
+
+    def setUp(self):
+        self.registry = ContextRegistry()
+
+        self.context = ContextIdentity(
+            Role.INITIATOR,
+            b"A" * 1984,
+            b"B" * 1984,
+            b"C" * 32,
+        )
+
+        result, self.handle = self.registry.register(
+            self.context, 1, 100
+        )
+
+        self.assertEqual(result, "REGISTERED")
+
+        self.ticket = self.registry.issue(
+            self.handle, 101, 1
+        )
+
+        self.assertIsNotNone(self.ticket)
+
+    def cleanup(self):
+        cancel_for_abort(
+            self.registry,
+            self.handle,
+            self.ticket,
+            1,
+        )
+
+    def assert_pending(self):
+        snapshot = self.registry.snapshot(self.handle)
+
+        self.assertIs(
+            snapshot[1],
+            OperationState.CANCEL_PENDING,
+        )
+
+        self.assertEqual(self.registry.count(), 1)
+
+    def reject_ack(self, value, message):
+        with patch.object(
+            self.registry,
+            "worker_returned",
+            return_value=value,
+        ) as worker:
+
+            with self.assertRaisesRegex(
+                RuntimeError, message
+            ):
+                self.cleanup()
+
+            worker.assert_called_once_with(
+                self.handle, self.ticket
+            )
+
+        self.assert_pending()
+
+    def test_01_valid_acknowledgement(self):
+        self.cleanup()
+
+        self.assertEqual(
+            self.registry.snapshot(self.handle),
+            (
+                ProtocolState.IDLE,
+                OperationState.ABORT_PENDING,
+                self.ticket.operation,
+                1,
+                self.ticket.deadline_ms,
+            ),
+        )
+
+    def test_02_false(self):
+        self.reject_ack(
+            False, "Worker acknowledgement failed"
+        )
+
+    def test_03_none(self):
+        self.reject_ack(
+            None, "Worker acknowledgement failed"
+        )
+
+    def test_04_integer(self):
+        self.reject_ack(
+            1, "Worker acknowledgement failed"
+        )
+
+    def test_05_string(self):
+        self.reject_ack(
+            "OK", "Worker acknowledgement failed"
+        )
+
+    def test_06_false_success(self):
+        self.reject_ack(
+            True, "Abort state mismatch"
+        )
+
+    def test_07_exception(self):
+        with patch.object(
+            self.registry,
+            "worker_returned",
+            side_effect=RuntimeError(
+                "Injected worker failure"
+            ),
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "Injected worker failure",
+            ):
+                self.cleanup()
+
+        self.assert_pending()
+
+    def test_08_missing_ticket(self):
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "Cancellation ticket mismatch",
+        ):
+            cancel_for_abort(
+                self.registry,
+                self.handle,
+                None,
+                1,
+            )
+
+    def test_09_acknowledgement_bypass(self):
+        with patch.object(
+            self.registry,
+            "cancel",
+            return_value="ABORT_PENDING",
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "Worker acknowledgement bypassed",
+            ):
+                self.cleanup()
+
+    def test_10_operation_mismatch(self):
+        original = self.registry.worker_returned
+
+        def corrupted_ack(handle, ticket):
+            result = original(handle, ticket)
+
+            entry = self.registry._entries[
+                handle.context.replay_key
+            ]
+
+            entry.operation += 1
+            return result
+
+        with patch.object(
+            self.registry,
+            "worker_returned",
+            side_effect=corrupted_ack,
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "Abort state mismatch",
+            ):
+                self.cleanup()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

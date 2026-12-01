@@ -468,7 +468,7 @@ class ResponderCoordinator:
             if snapshot is None:
                 return "NOT_FOUND"
 
-            state, operation, _, revision, deadline = (
+            state, operation, op_id, revision, deadline = (
                 snapshot
             )
 
@@ -480,6 +480,29 @@ class ResponderCoordinator:
 
             context = handle.context
             key = context.replay_key
+
+            abort_binding = self._abort_bindings.get(key)
+
+            if (
+                type(abort_binding) is not AbortBinding
+                or abort_binding.state is not ProtocolState.WAIT_M3
+                or type(abort_binding.operation) is not int
+                or type(abort_binding.revision) is not int
+                or type(abort_binding.deadline) is not int
+                or type(op_id) is not int
+                or type(revision) is not int
+                or type(deadline) is not int
+                or op_id != abort_binding.operation
+                or revision != abort_binding.revision
+                or deadline != abort_binding.deadline
+            ):
+                self._blocked = True
+                raise RuntimeError(
+                    "M3 caller binding mismatch"
+                )
+
+            revision = abort_binding.revision
+            deadline = abort_binding.deadline
 
             original = self._candidates.get(key)
 
@@ -496,6 +519,40 @@ class ResponderCoordinator:
             ticket = None
             candidate = None
             keep_context = False
+
+            def require_binding(expected_status):
+                expected = (
+                    abort_binding.state,
+                    expected_status,
+                    abort_binding.operation,
+                    abort_binding.revision,
+                    abort_binding.deadline,
+                )
+
+                current = self._registry.snapshot(handle)
+
+                if (
+                    type(current) is not tuple
+                    or len(current) != 5
+                    or current[0] is not expected[0]
+                    or current[1] is not expected[1]
+                    or any(
+                        type(value) is not int
+                        for value in current[2:]
+                    )
+                    or current != expected
+                ):
+                    raise RuntimeError(
+                        "M3 operation binding mismatch"
+                    )
+
+                if expected_status is OperationState.READY:
+                    if self._registry.owns_ready(
+                        handle, ticket
+                    ) is not True:
+                        raise RuntimeError(
+                            "M3 READY ownership mismatch"
+                        )
 
             def inspect_admission():
                 return self._store.inspect_m3_admission(
@@ -543,6 +600,8 @@ class ResponderCoordinator:
                     if self._now() >= deadline:
                         return "EXPIRED"
 
+                    require_binding(OperationState.IDLE)
+
                     keep_context = True
                     return "INVALID_FRAME"
 
@@ -560,8 +619,19 @@ class ResponderCoordinator:
                         "M3 ticket issuance failed"
                     )
 
+                abort_binding = AbortBinding(
+                    state=ProtocolState.WAIT_M3,
+                    operation=abort_binding.operation + 1,
+                    revision=revision,
+                    deadline=deadline,
+                )
+
+                self._abort_bindings[key] = abort_binding
+
                 if (
-                    ticket.context != context
+                    type(ticket) is not OperationTicket
+                    or ticket.operation != abort_binding.operation
+                    or ticket.context != context
                     or ticket.generation != handle.generation
                     or ticket.expected_state
                     is not ProtocolState.WAIT_M3
@@ -571,6 +641,8 @@ class ResponderCoordinator:
                     raise RuntimeError(
                         "M3 ticket binding mismatch"
                     )
+
+                require_binding(OperationState.RUNNING)
 
                 result = inspect_admission()
 
@@ -582,6 +654,8 @@ class ResponderCoordinator:
 
                 if self._now() >= deadline:
                     return "EXPIRED"
+
+                require_binding(OperationState.RUNNING)
 
                 status, candidate = build_m4(
                     context,
@@ -597,15 +671,17 @@ class ResponderCoordinator:
                 if now >= deadline:
                     return "EXPIRED"
 
-                if not self._registry.complete(
+                if self._registry.complete(
                     handle,
                     ticket,
                     now,
                     revision,
-                ):
+                ) is not True:
                     raise RuntimeError(
                         "M3 ticket completion rejected"
                     )
+
+                require_binding(OperationState.READY)
 
                 if status == "INVALID_MACI":
 
@@ -627,13 +703,17 @@ class ResponderCoordinator:
                     if self._now() >= deadline:
                         return "EXPIRED"
 
-                    if not self._registry.discard_ready(
+                    require_binding(OperationState.READY)
+
+                    if self._registry.discard_ready(
                         handle,
                         ticket,
-                    ):
+                    ) is not True:
                         raise RuntimeError(
                             "M3 retry ownership unresolved"
                         )
+
+                    require_binding(OperationState.IDLE)
 
                     keep_context = True
                     return "INVALID_MACI"
@@ -674,20 +754,7 @@ class ResponderCoordinator:
                 if self._now() >= deadline:
                     return "EXPIRED"
 
-                expected = (
-                    ProtocolState.WAIT_M3,
-                    OperationState.READY,
-                    ticket.operation,
-                    revision,
-                    deadline,
-                )
-
-                if self._registry.snapshot(
-                    handle
-                ) != expected:
-                    raise RuntimeError(
-                        "M4 READY state mismatch"
-                    )
+                require_binding(OperationState.READY)
 
                 # Logical ownership transfer.
                 # Retain the exact completed ticket.
@@ -713,52 +780,13 @@ class ResponderCoordinator:
 
                     try:
 
-                        result = self._registry.cancel(
-                            handle
+                        cancel_for_abort(
+                            self._registry,
+                            handle,
+                            ticket,
+                            revision,
+                            binding=abort_binding,
                         )
-
-                        if result == "WAIT_WORKER":
-
-                            if ticket is None:
-                                raise RuntimeError(
-                                    "Missing worker ticket"
-                                )
-
-                            acknowledged = (
-                                self._registry.worker_returned(
-                                    handle,
-                                    ticket,
-                                )
-                            )
-
-                            if acknowledged is not True:
-                                raise RuntimeError(
-                                    "M3 worker return unresolved"
-                                )
-
-                            result = "ABORT_PENDING"
-
-                        if result != "ABORT_PENDING":
-                            raise RuntimeError(
-                                "M3 cancellation unresolved"
-                            )
-
-                        current = self._registry.snapshot(
-                            handle
-                        )
-
-                        if (
-                            current is None
-                            or current[0]
-                            is not ProtocolState.WAIT_M3
-                            or current[1]
-                            is not OperationState.ABORT_PENDING
-                            or current[3] != revision
-                            or current[4] != deadline
-                        ):
-                            raise RuntimeError(
-                                "M3 abort state mismatch"
-                            )
 
                         self._candidates.pop(key, None)
                         self._m4_candidates.pop(key, None)
@@ -790,6 +818,15 @@ class ResponderCoordinator:
             if snapshot is None:
                 return "NOT_FOUND"
 
+            if (
+                type(snapshot) is not tuple
+                or len(snapshot) != 5
+            ):
+                self._blocked = True
+                raise RuntimeError(
+                    "Staged cancellation snapshot unresolved"
+                )
+
             state, operation, op_id, revision, deadline = (
                 snapshot
             )
@@ -807,6 +844,33 @@ class ResponderCoordinator:
             key = context.replay_key
 
             try:
+
+                abort_binding = self._abort_bindings.get(key)
+
+                if (
+                    type(abort_binding) is not AbortBinding
+                    or abort_binding.state
+                    is not ProtocolState.WAIT_M3
+                    or state is not abort_binding.state
+                    or type(abort_binding.operation) is not int
+                    or type(abort_binding.revision) is not int
+                    or type(abort_binding.deadline) is not int
+                    or type(op_id) is not int
+                    or type(revision) is not int
+                    or type(deadline) is not int
+                    or op_id != abort_binding.operation
+                    or revision != abort_binding.revision
+                    or deadline != abort_binding.deadline
+                ):
+                    raise RuntimeError(
+                        "Responder staged caller binding mismatch"
+                    )
+
+                revision = abort_binding.revision
+                deadline = abort_binding.deadline
+                op_id = abort_binding.operation
+
+                ticket = None
 
                 if operation is OperationState.IDLE:
 
@@ -860,12 +924,13 @@ class ResponderCoordinator:
                     staged = None
                     candidate = None
 
-                if self._registry.cancel(
-                    handle
-                ) != "ABORT_PENDING":
-                    raise RuntimeError(
-                        "Cancellation unresolved"
-                    )
+                cancel_for_abort(
+                    self._registry,
+                    handle,
+                    ticket,
+                    revision,
+                    binding=abort_binding,
+                )
 
                 if operation is OperationState.IDLE:
                     del self._candidates[key]

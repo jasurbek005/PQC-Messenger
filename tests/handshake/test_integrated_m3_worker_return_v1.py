@@ -113,14 +113,14 @@ class WorkerReturnRegression:
 
         self.check_acknowledgement(
             False,
-            "M3 worker return unresolved",
+            "Worker acknowledgement failed",
         )
 
     def test_02_worker_return_wrong_type(self):
 
         self.check_acknowledgement(
             1,
-            "M3 worker return unresolved",
+            "Worker acknowledgement failed",
         )
 
     def test_03_worker_return_exception(self):
@@ -160,7 +160,7 @@ class WorkerReturnRegression:
 
         self.check_acknowledgement(
             True,
-            "M3 abort state mismatch",
+            "Abort state mismatch",
         )
 
     def test_05_retirement_failure(self):

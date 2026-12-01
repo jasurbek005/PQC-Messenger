@@ -9,6 +9,7 @@ from integrated_v1 import (
     Role,
     ProtocolState,
     OperationState,
+    HANDSHAKE_TIMEOUT_MS,
 )
 
 from integrated_registry_v1 import ContextRegistry
@@ -49,6 +50,7 @@ class WorkerCleanupRegression(unittest.TestCase):
             self.handle,
             self.ticket,
             1,
+            binding=self.make_binding(),
         )
 
     def assert_pending(self):
@@ -144,6 +146,7 @@ class WorkerCleanupRegression(unittest.TestCase):
                 self.handle,
                 None,
                 1,
+                binding=self.make_binding(),
             )
 
     def test_09_acknowledgement_bypass(self):
@@ -187,9 +190,9 @@ class WorkerCleanupRegression(unittest.TestCase):
     def make_binding(self, **changes):
         values = {
             "state": ProtocolState.IDLE,
-            "operation": self.ticket.operation,
+            "operation": 1,
             "revision": 1,
-            "deadline": self.ticket.deadline_ms,
+            "deadline": 100 + HANDSHAKE_TIMEOUT_MS,
         }
 
         values.update(changes)

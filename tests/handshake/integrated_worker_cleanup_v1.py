@@ -26,7 +26,7 @@ class AbortBinding:
 
 def cancel_for_abort(
     registry, handle, ticket, revision,
-    *, binding=None,
+    *, binding,
 ):
     before = registry.snapshot(handle)
 
@@ -35,33 +35,32 @@ def cancel_for_abort(
 
     state, status, operation, stored_revision, deadline = before
 
-    if binding is not None:
 
-        if type(binding) is not AbortBinding:
-            raise RuntimeError(
-                "Invalid cancellation binding"
-            )
+    if type(binding) is not AbortBinding:
+        raise RuntimeError(
+            "Invalid cancellation binding"
+        )
 
-        if (
-            type(binding.state) is not ProtocolState
-            or type(binding.operation) is not int
-            or type(binding.revision) is not int
-            or type(binding.deadline) is not int
-        ):
-            raise RuntimeError(
-                "Invalid cancellation binding"
-            )
+    if (
+        type(binding.state) is not ProtocolState
+        or type(binding.operation) is not int
+        or type(binding.revision) is not int
+        or type(binding.deadline) is not int
+    ):
+        raise RuntimeError(
+            "Invalid cancellation binding"
+        )
 
-        if (
-            state is not binding.state
-            or operation != binding.operation
-            or stored_revision != binding.revision
-            or revision != binding.revision
-            or deadline != binding.deadline
-        ):
-            raise RuntimeError(
-                "Caller cancellation binding mismatch"
-            )
+    if (
+        state is not binding.state
+        or operation != binding.operation
+        or stored_revision != binding.revision
+        or revision != binding.revision
+        or deadline != binding.deadline
+    ):
+        raise RuntimeError(
+            "Caller cancellation binding mismatch"
+        )
 
     if stored_revision != revision:
         raise RuntimeError("Cancellation revision mismatch")

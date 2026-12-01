@@ -14,6 +14,7 @@ from integrated_v1 import (
 from integrated_registry_v1 import ContextRegistry
 
 from integrated_worker_cleanup_v1 import (
+    AbortBinding,
     cancel_for_abort,
 )
 
@@ -180,6 +181,179 @@ class WorkerCleanupRegression(unittest.TestCase):
                 "Abort state mismatch",
             ):
                 self.cleanup()
+
+
+
+    def make_binding(self, **changes):
+        values = {
+            "state": ProtocolState.IDLE,
+            "operation": self.ticket.operation,
+            "revision": 1,
+            "deadline": self.ticket.deadline_ms,
+        }
+
+        values.update(changes)
+
+        return AbortBinding(**values)
+
+    def cleanup_with_binding(self, binding):
+        cancel_for_abort(
+            self.registry,
+            self.handle,
+            self.ticket,
+            1,
+            binding=binding,
+        )
+
+    def assert_binding_rejected(self, binding, message):
+        before = self.registry.snapshot(self.handle)
+
+        self.assertIs(
+            before[1],
+            OperationState.RUNNING,
+        )
+
+        with patch.object(
+            self.registry,
+            "cancel",
+            wraps=self.registry.cancel,
+        ) as cancel, patch.object(
+            self.registry,
+            "worker_returned",
+            wraps=self.registry.worker_returned,
+        ) as worker:
+
+            with self.assertRaisesRegex(
+                RuntimeError, message
+            ):
+                self.cleanup_with_binding(binding)
+
+            cancel.assert_not_called()
+            worker.assert_not_called()
+
+        self.assertEqual(
+            self.registry.snapshot(self.handle),
+            before,
+        )
+
+        self.assertEqual(self.registry.count(), 1)
+
+        with self.registry._lock:
+            entry = self.registry._find(self.handle)
+
+            self.assertIsNotNone(entry)
+            self.assertIs(entry.ticket, self.ticket)
+
+    def test_11_valid_binding(self):
+        binding = self.make_binding()
+
+        with patch.object(
+            self.registry,
+            "cancel",
+            wraps=self.registry.cancel,
+        ) as cancel, patch.object(
+            self.registry,
+            "worker_returned",
+            wraps=self.registry.worker_returned,
+        ) as worker:
+
+            self.cleanup_with_binding(binding)
+
+            cancel.assert_called_once_with(
+                self.handle
+            )
+
+            worker.assert_called_once_with(
+                self.handle, self.ticket
+            )
+
+        self.assertEqual(
+            self.registry.snapshot(self.handle),
+            (
+                binding.state,
+                OperationState.ABORT_PENDING,
+                binding.operation,
+                binding.revision,
+                binding.deadline,
+            ),
+        )
+
+        self.assertIs(
+            self.registry.verify_abort_binding(
+                self.handle,
+                binding.state,
+                binding.operation,
+                binding.revision,
+                binding.deadline,
+            ),
+            True,
+        )
+
+        with self.registry._lock:
+            entry = self.registry._find(self.handle)
+
+            self.assertIsNotNone(entry)
+            self.assertIsNone(entry.ticket)
+
+    def test_12_protocol_state_mismatch(self):
+        self.assert_binding_rejected(
+            self.make_binding(
+                state=ProtocolState.WAIT_M2
+            ),
+            "Caller cancellation binding mismatch",
+        )
+
+    def test_13_operation_id_mismatch(self):
+        self.assert_binding_rejected(
+            self.make_binding(
+                operation=self.ticket.operation + 1
+            ),
+            "Caller cancellation binding mismatch",
+        )
+
+    def test_14_revision_mismatch(self):
+        self.assert_binding_rejected(
+            self.make_binding(revision=2),
+            "Caller cancellation binding mismatch",
+        )
+
+    def test_15_deadline_mismatch(self):
+        self.assert_binding_rejected(
+            self.make_binding(
+                deadline=self.ticket.deadline_ms + 1
+            ),
+            "Caller cancellation binding mismatch",
+        )
+
+    def test_16_invalid_binding_object(self):
+        self.assert_binding_rejected(
+            object(),
+            "Invalid cancellation binding",
+        )
+
+    def test_17_boolean_operation_id(self):
+        self.assert_binding_rejected(
+            self.make_binding(operation=True),
+            "Invalid cancellation binding",
+        )
+
+    def test_18_boolean_revision(self):
+        self.assert_binding_rejected(
+            self.make_binding(revision=True),
+            "Invalid cancellation binding",
+        )
+
+    def test_19_boolean_deadline(self):
+        self.assert_binding_rejected(
+            self.make_binding(deadline=True),
+            "Invalid cancellation binding",
+        )
+
+    def test_20_invalid_protocol_state_type(self):
+        self.assert_binding_rejected(
+            self.make_binding(state="IDLE"),
+            "Invalid cancellation binding",
+        )
 
 
 if __name__ == "__main__":

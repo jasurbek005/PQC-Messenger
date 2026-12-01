@@ -16,6 +16,8 @@ from integrated_v1 import (
     require_bytes,
     require_integer,
 )
+from integrated_v1 import ProtocolState, HANDSHAKE_TIMEOUT_MS
+from integrated_worker_cleanup_v1 import AbortBinding
 
 from integrated_crypto_v1 import CryptoAdapter
 from integrated_m3_v1 import M3Candidate, build_m3
@@ -120,12 +122,24 @@ class InitiatorCoordinator:
                 secrets.token_bytes(32)
             )
 
+            registered_at = self._now()
+            expected_deadline = (
+                registered_at + HANDSHAKE_TIMEOUT_MS
+            )
+
             status, handle = self._registry.register(
-                context, revision, self._now()
+                context, revision, registered_at
             )
 
             if status != "REGISTERED":
                 return status, None
+
+            abort_binding = AbortBinding(
+                state=ProtocolState.IDLE,
+                operation=0,
+                revision=revision,
+                deadline=expected_deadline,
+            )
 
             reserved = False
             reservation_attempted = False
@@ -163,6 +177,13 @@ class InitiatorCoordinator:
 
                 if ticket is None:
                     return "TICKET_REJECTED", None
+
+                abort_binding = AbortBinding(
+                    state=ProtocolState.IDLE,
+                    operation=1,
+                    revision=revision,
+                    deadline=expected_deadline,
+                )
 
                 candidate = build_m1(
                     self._adapter,
@@ -207,6 +228,13 @@ class InitiatorCoordinator:
                 ):
                     return "TRANSITION_REJECTED", None
 
+                abort_binding = AbortBinding(
+                    state=ProtocolState.WAIT_M2,
+                    operation=1,
+                    revision=revision,
+                    deadline=expected_deadline,
+                )
+
                 self._candidates[
                     context.replay_key
                 ] = candidate
@@ -248,6 +276,7 @@ class InitiatorCoordinator:
                             handle,
                             ticket,
                             revision,
+                            binding=abort_binding,
                         )
 
                         self._candidates.pop(

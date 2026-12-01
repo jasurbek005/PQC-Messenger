@@ -70,6 +70,7 @@ class InitiatorCoordinator:
         self._registry = RetirementRegistry()
         self._candidates = {}
         self._m3_candidates = {}
+        self._abort_bindings = {}
         self._lock = Lock()
         self._blocked = False
         self._last_ms = 0
@@ -239,6 +240,10 @@ class InitiatorCoordinator:
                     context.replay_key
                 ] = candidate
 
+                self._abort_bindings[
+                    context.replay_key
+                ] = abort_binding
+
                 success = True
 
                 return "M1_STAGED", handle
@@ -324,6 +329,10 @@ class InitiatorCoordinator:
                                 "Registry retirement unresolved"
                             )
 
+                        self._abort_bindings.pop(
+                            context.replay_key, None
+                        )
+
                     except BaseException:
                         self._blocked = True
                         raise
@@ -356,7 +365,7 @@ class InitiatorCoordinator:
             if snapshot is None:
                 return "NOT_FOUND"
 
-            state, operation, _, revision, deadline = snapshot
+            state, operation, operation_id, stored_revision, stored_deadline = snapshot
 
             if (
                 state is not ProtocolState.WAIT_M2
@@ -366,6 +375,25 @@ class InitiatorCoordinator:
 
             context = handle.context
             key = context.replay_key
+
+            abort_binding = self._abort_bindings.get(key)
+
+            if (
+                type(abort_binding) is not AbortBinding
+                or abort_binding.state is not ProtocolState.WAIT_M2
+                or state is not abort_binding.state
+                or operation_id != abort_binding.operation
+                or stored_revision != abort_binding.revision
+                or stored_deadline != abort_binding.deadline
+            ):
+                self._blocked = True
+
+                raise RuntimeError(
+                    "M2 caller binding mismatch"
+                )
+
+            revision = abort_binding.revision
+            deadline = abort_binding.deadline
 
             original = self._candidates.get(key)
 
@@ -486,8 +514,21 @@ class InitiatorCoordinator:
                 if ticket is None:
                     return "TICKET_REJECTED"
 
+                abort_binding = AbortBinding(
+                    state=ProtocolState.WAIT_M2,
+                    operation=abort_binding.operation + 1,
+                    revision=revision,
+                    deadline=deadline,
+                )
+
+                self._abort_bindings[key] = abort_binding
+
                 if (
-                    ticket.expected_state
+                    ticket.operation != abort_binding.operation
+                    or ticket.revision != revision
+                    or ticket.context != context
+                    or ticket.generation != handle.generation
+                    or ticket.expected_state
                     is not ProtocolState.WAIT_M2
                     or ticket.deadline_ms != deadline
                 ):
@@ -566,6 +607,19 @@ class InitiatorCoordinator:
                             "Candidate discard unresolved"
                         )
 
+                    expected = (
+                        abort_binding.state,
+                        OperationState.IDLE,
+                        abort_binding.operation,
+                        revision,
+                        deadline,
+                    )
+
+                    if self._registry.snapshot(handle) != expected:
+                        raise RuntimeError(
+                            "M2 retry binding mismatch"
+                        )
+
                     keep_context = True
 
                     return "INVALID_MACR"
@@ -595,6 +649,19 @@ class InitiatorCoordinator:
 
                 if gate != "PREREQUISITES_MET":
                     return gate
+
+                expected = (
+                    abort_binding.state,
+                    OperationState.READY,
+                    abort_binding.operation,
+                    revision,
+                    deadline,
+                )
+
+                if self._registry.snapshot(handle) != expected:
+                    raise RuntimeError(
+                        "M2 pre-destruction binding mismatch"
+                    )
 
                 destroy_original()
 
@@ -626,6 +693,28 @@ class InitiatorCoordinator:
                 ):
                     return "TRANSITION_REJECTED"
 
+                abort_binding = AbortBinding(
+                    state=ProtocolState.WAIT_M4,
+                    operation=abort_binding.operation,
+                    revision=revision,
+                    deadline=deadline,
+                )
+
+                self._abort_bindings[key] = abort_binding
+
+                expected = (
+                    abort_binding.state,
+                    OperationState.IDLE,
+                    abort_binding.operation,
+                    revision,
+                    deadline,
+                )
+
+                if self._registry.snapshot(handle) != expected:
+                    raise RuntimeError(
+                        "M2 transition binding mismatch"
+                    )
+
                 self._m3_candidates[key] = candidate
 
                 keep_context = True
@@ -656,6 +745,7 @@ class InitiatorCoordinator:
                                 handle,
                                 ticket,
                                 revision,
+                                binding=abort_binding,
                             )
 
                             if not private_destroyed:
@@ -682,6 +772,8 @@ class InitiatorCoordinator:
                                 raise RuntimeError(
                                     "Registry retirement unresolved"
                                 )
+
+                            del self._abort_bindings[key]
 
                     except BaseException:
 
@@ -728,7 +820,7 @@ class InitiatorCoordinator:
             if snapshot is None:
                 return "NOT_FOUND"
 
-            state, operation, _, revision, _ = snapshot
+            state, operation, operation_id, stored_revision, stored_deadline = snapshot
 
             if (
                 state not in (
@@ -741,6 +833,23 @@ class InitiatorCoordinator:
 
             context = handle.context
             key = context.replay_key
+
+            abort_binding = self._abort_bindings.get(key)
+
+            if (
+                type(abort_binding) is not AbortBinding
+                or state is not abort_binding.state
+                or operation_id != abort_binding.operation
+                or stored_revision != abort_binding.revision
+                or stored_deadline != abort_binding.deadline
+            ):
+                self._blocked = True
+
+                raise RuntimeError(
+                    "Staged caller binding mismatch"
+                )
+
+            revision = abort_binding.revision
 
             candidate = self._candidates.get(key)
             m3_candidate = self._m3_candidates.get(key)
@@ -773,14 +882,13 @@ class InitiatorCoordinator:
 
             try:
 
-                cancelled = self._registry.cancel(
-                    handle
+                cancel_for_abort(
+                    self._registry,
+                    handle,
+                    None,
+                    revision,
+                    binding=abort_binding,
                 )
-
-                if cancelled != "ABORT_PENDING":
-                    raise RuntimeError(
-                        "Cancellation unresolved"
-                    )
 
                 if state is ProtocolState.WAIT_M2:
 
@@ -829,6 +937,8 @@ class InitiatorCoordinator:
                     raise RuntimeError(
                         "Registry retirement unresolved"
                     )
+
+                del self._abort_bindings[key]
 
                 return "ABORTED"
 

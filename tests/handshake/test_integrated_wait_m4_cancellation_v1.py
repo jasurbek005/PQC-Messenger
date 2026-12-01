@@ -16,6 +16,8 @@ from integrated_v1 import (
     OperationState,
 )
 
+from integrated_worker_cleanup_v1 import AbortBinding
+
 from integrated_m2_v1 import build_m2
 from integrated_m3_v1 import build_m3
 
@@ -71,7 +73,33 @@ class WaitM4CancellationRegression:
 
         registry = self.coordinator._registry
 
-        revision = registry.snapshot(handle)[3]
+        binding = (
+            self.coordinator._abort_bindings[key]
+        )
+
+        self.assertIs(
+            type(binding), AbortBinding
+        )
+
+        self.assertIs(
+            binding.state,
+            ProtocolState.WAIT_M2,
+        )
+
+        self.assertEqual(binding.operation, 1)
+
+        revision = binding.revision
+
+        self.assertEqual(
+            registry.snapshot(handle),
+            (
+                ProtocolState.WAIT_M2,
+                OperationState.IDLE,
+                binding.operation,
+                binding.revision,
+                binding.deadline,
+            ),
+        )
 
         # Inspect registry API before constructing
         # the synthetic state transition.
@@ -114,7 +142,57 @@ class WaitM4CancellationRegression:
 
         self.assertIsNotNone(ticket)
 
-        invoke(registry.complete, ticket)
+        binding = replace(
+            binding,
+            operation=binding.operation + 1,
+        )
+
+        self.coordinator._abort_bindings[key] = binding
+
+        self.assertEqual(
+            ticket.operation,
+            binding.operation,
+        )
+
+        self.assertEqual(
+            ticket.revision,
+            binding.revision,
+        )
+
+        self.assertEqual(
+            ticket.deadline_ms,
+            binding.deadline,
+        )
+
+        self.assertEqual(
+            ticket.context, context
+        )
+
+        self.assertEqual(
+            ticket.generation,
+            handle.generation,
+        )
+
+        self.assertIs(
+            ticket.expected_state,
+            ProtocolState.WAIT_M2,
+        )
+
+        self.assertEqual(
+            registry.snapshot(handle),
+            (
+                ProtocolState.WAIT_M2,
+                OperationState.RUNNING,
+                binding.operation,
+                binding.revision,
+                binding.deadline,
+            ),
+        )
+
+        self.assertIs(
+            invoke(registry.complete, ticket),
+            True,
+        )
 
         self.assertEqual(
             registry.snapshot(handle)[1],
@@ -127,7 +205,28 @@ class WaitM4CancellationRegression:
 
         del self.coordinator._candidates[key]
 
-        invoke(registry.advance, ticket)
+        self.assertIs(
+            invoke(registry.advance, ticket),
+            True,
+        )
+
+        binding = replace(
+            binding,
+            state=ProtocolState.WAIT_M4,
+        )
+
+        self.coordinator._abort_bindings[key] = binding
+
+        self.assertEqual(
+            registry.snapshot(handle),
+            (
+                ProtocolState.WAIT_M4,
+                OperationState.IDLE,
+                binding.operation,
+                binding.revision,
+                binding.deadline,
+            ),
+        )
 
         self.coordinator._m3_candidates[key] = third
 
@@ -160,6 +259,11 @@ class WaitM4CancellationRegression:
         )
 
     def assert_empty(self, handle):
+
+        self.assertNotIn(
+            handle.context.replay_key,
+            self.coordinator._abort_bindings,
+        )
 
         self.assertFalse(
             self.coordinator.blocked()
@@ -201,6 +305,11 @@ class WaitM4CancellationRegression:
         self.assertTrue(self.store.integrity())
 
     def assert_blocked(self, handle, replay):
+
+        self.assertIn(
+            handle.context.replay_key,
+            self.coordinator._abort_bindings,
+        )
 
         self.assertTrue(
             self.coordinator.blocked()

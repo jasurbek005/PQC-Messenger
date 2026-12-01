@@ -82,6 +82,12 @@ def cancel_for_abort(
         ):
             raise RuntimeError("Cancellation ticket mismatch")
 
+    if status is OperationState.READY:
+        if registry.owns_ready(handle, ticket) is not True:
+            raise RuntimeError(
+                "Cancellation READY ownership mismatch"
+            )
+
     result = registry.cancel(handle)
 
     if result == "WAIT_WORKER":

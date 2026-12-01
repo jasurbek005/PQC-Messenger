@@ -21,7 +21,10 @@ from integrated_v1 import (
 
 from integrated_crypto_v1 import CryptoAdapter
 from integrated_retirement_v1 import RetirementRegistry
-from integrated_worker_cleanup_v1 import cancel_for_abort
+from integrated_worker_cleanup_v1 import (
+    AbortBinding,
+    cancel_for_abort,
+)
 from integrated_m2_v1 import M2Candidate, build_m2
 
 from integrated_m4_v1 import M4Candidate, build_m4
@@ -72,6 +75,7 @@ class ResponderCoordinator:
         self._registry = RetirementRegistry()
         self._candidates = {}
         self._m4_candidates = {}
+        self._abort_bindings = {}
         self._lock = Lock()
         self._blocked = False
         self._last_ms = 0
@@ -113,6 +117,10 @@ class ResponderCoordinator:
                 "Registry retirement unresolved"
             )
 
+        self._abort_bindings.pop(
+            handle.context.replay_key, None
+        )
+
     def receive_m1(self, frame):
 
         with self._lock:
@@ -146,6 +154,15 @@ class ResponderCoordinator:
             if status != "REGISTERED":
                 return status, None
 
+            key = context.replay_key
+
+            abort_binding = AbortBinding(
+                state=ProtocolState.PRE_M2,
+                operation=0,
+                revision=revision,
+                deadline=admission.deadline_ms,
+            )
+
             reserved = False
             reservation_attempted = False
             success = False
@@ -156,6 +173,21 @@ class ResponderCoordinator:
             shared_secret = None
 
             try:
+
+                self._abort_bindings[key] = abort_binding
+
+                expected = (
+                    abort_binding.state,
+                    OperationState.IDLE,
+                    abort_binding.operation,
+                    abort_binding.revision,
+                    abort_binding.deadline,
+                )
+
+                if self._registry.snapshot(handle) != expected:
+                    raise RuntimeError(
+                        "PRE_M2 registration binding mismatch"
+                    )
 
                 if self._now() >= admission.deadline_ms:
                     return "EXPIRED", None
@@ -197,14 +229,41 @@ class ResponderCoordinator:
                 if ticket is None:
                     return "TICKET_REJECTED", None
 
+                abort_binding = AbortBinding(
+                    state=ProtocolState.PRE_M2,
+                    operation=1,
+                    revision=revision,
+                    deadline=admission.deadline_ms,
+                )
+
+                self._abort_bindings[key] = abort_binding
+
                 if (
-                    ticket.expected_state
+                    type(ticket) is not OperationTicket
+                    or ticket.context != context
+                    or ticket.generation != handle.generation
+                    or ticket.operation != abort_binding.operation
+                    or ticket.revision != abort_binding.revision
+                    or ticket.expected_state
                     is not ProtocolState.PRE_M2
                     or ticket.deadline_ms
                     != admission.deadline_ms
                 ):
                     raise RuntimeError(
                         "Invalid PRE_M2 ticket"
+                    )
+
+                expected = (
+                    abort_binding.state,
+                    OperationState.RUNNING,
+                    abort_binding.operation,
+                    abort_binding.revision,
+                    abort_binding.deadline,
+                )
+
+                if self._registry.snapshot(handle) != expected:
+                    raise RuntimeError(
+                        "PRE_M2 worker binding mismatch"
                     )
 
                 if not self._trusted(
@@ -248,13 +307,31 @@ class ResponderCoordinator:
                 ):
                     return "UNTRUSTED", None
 
-                if not self._registry.complete(
+                if self._registry.complete(
                     handle,
                     ticket,
                     self._now(),
                     revision
-                ):
+                ) is not True:
                     return "COMPLETION_REJECTED", None
+
+                expected = (
+                    abort_binding.state,
+                    OperationState.READY,
+                    abort_binding.operation,
+                    abort_binding.revision,
+                    abort_binding.deadline,
+                )
+
+                if (
+                    self._registry.snapshot(handle) != expected
+                    or self._registry.owns_ready(
+                        handle, ticket
+                    ) is not True
+                ):
+                    raise RuntimeError(
+                        "PRE_M2 READY binding mismatch"
+                    )
 
                 status = self._store.inspect_m2_staging(
                     context,
@@ -273,17 +350,47 @@ class ResponderCoordinator:
                 ):
                     return "UNTRUSTED", None
 
-                if not self._registry.advance(
+                if (
+                    self._registry.snapshot(handle) != expected
+                    or self._registry.owns_ready(
+                        handle, ticket
+                    ) is not True
+                ):
+                    raise RuntimeError(
+                        "PRE_M2 transition ownership mismatch"
+                    )
+
+                if self._registry.advance(
                     handle,
                     ticket,
                     self._now(),
                     revision
-                ):
+                ) is not True:
                     return "TRANSITION_REJECTED", None
 
-                self._candidates[
-                    context.replay_key
-                ] = candidate
+                abort_binding = AbortBinding(
+                    state=ProtocolState.WAIT_M3,
+                    operation=1,
+                    revision=revision,
+                    deadline=admission.deadline_ms,
+                )
+
+                self._abort_bindings[key] = abort_binding
+
+                expected = (
+                    abort_binding.state,
+                    OperationState.IDLE,
+                    abort_binding.operation,
+                    abort_binding.revision,
+                    abort_binding.deadline,
+                )
+
+                if self._registry.snapshot(handle) != expected:
+                    raise RuntimeError(
+                        "WAIT_M3 transition binding mismatch"
+                    )
+
+                self._candidates[key] = candidate
 
                 success = True
 
@@ -304,7 +411,10 @@ class ResponderCoordinator:
                             handle,
                             ticket,
                             revision,
+                            binding=abort_binding,
                         )
+
+                        self._candidates.pop(key, None)
 
                         if reserved:
                             self._abort_owned(
@@ -327,6 +437,8 @@ class ResponderCoordinator:
                                 raise RuntimeError(
                                     "Unreserved retirement unresolved"
                                 )
+
+                        self._abort_bindings.pop(key, None)
 
                     except BaseException:
                         self._blocked = True

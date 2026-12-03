@@ -25,6 +25,7 @@ from integrated_worker_cleanup_v1 import (
     AbortBinding,
     cancel_for_abort,
 )
+from integrated_worker_cleanup_v1 import require_idle_binding
 from integrated_m2_v1 import M2Candidate, build_m2
 
 from integrated_m4_v1 import M4Candidate, build_m4
@@ -377,18 +378,15 @@ class ResponderCoordinator:
 
                 self._abort_bindings[key] = abort_binding
 
-                expected = (
-                    abort_binding.state,
-                    OperationState.IDLE,
-                    abort_binding.operation,
-                    abort_binding.revision,
-                    abort_binding.deadline,
+                require_idle_binding(
+                    self._registry,
+                    handle,
+                    abort_binding,
+                    message="WAIT_M3 transition binding mismatch",
                 )
 
-                if self._registry.snapshot(handle) != expected:
-                    raise RuntimeError(
-                        "WAIT_M3 transition binding mismatch"
-                    )
+                # Verified transition releases local ownership.
+                ticket = None
 
                 self._candidates[key] = candidate
 
@@ -713,7 +711,15 @@ class ResponderCoordinator:
                             "M3 retry ownership unresolved"
                         )
 
-                    require_binding(OperationState.IDLE)
+                    require_idle_binding(
+                        self._registry,
+                        handle,
+                        abort_binding,
+                        message="M3 operation binding mismatch",
+                    )
+
+                    # Verified transition releases local ownership.
+                    ticket = None
 
                     keep_context = True
                     return "INVALID_MACI"

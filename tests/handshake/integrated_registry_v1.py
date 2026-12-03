@@ -186,6 +186,72 @@ class ContextRegistry:
 
             return True
 
+    def owns_idle(self, handle):
+        """Check IDLE ownership without a retained ticket.
+
+        Structural ownership only, not authentication.
+        Expiry does not prevent cancellation cleanup.
+        """
+
+        with self._lock:
+            entry = self._find(handle)
+
+            return (
+                entry is not None
+                and entry.status is OperationState.IDLE
+                and entry.ticket is None
+            )
+
+    def owns_abort_pending(self, handle):
+        """Check ABORT_PENDING without retained worker ownership."""
+
+        with self._lock:
+            entry = self._find(handle)
+
+            return (
+                entry is not None
+                and entry.status is OperationState.ABORT_PENDING
+                and entry.ticket is None
+            )
+
+    def owns_running(self, handle, ticket):
+        """Check exact RUNNING ticket ownership.
+
+        Structural ownership only, not authentication.
+        Expiry does not prevent cancellation.
+        """
+
+        if type(ticket) is not OperationTicket:
+            return False
+
+        with self._lock:
+            entry = self._find(handle)
+
+            return (
+                entry is not None
+                and entry.status is OperationState.RUNNING
+                and entry.ticket is ticket
+            )
+
+    def owns_cancel_pending(self, handle, ticket):
+        """Check exact CANCEL_PENDING ticket ownership.
+
+        Structural ownership only, not authentication.
+        Expiry does not prevent cancellation cleanup.
+        """
+
+        if type(ticket) is not OperationTicket:
+            return False
+
+        with self._lock:
+            entry = self._find(handle)
+
+            return (
+                entry is not None
+                and entry.status is OperationState.CANCEL_PENDING
+                and entry.ticket is ticket
+            )
+
     def owns_ready(self, handle, ticket):
         """Check exact READY ticket ownership.
 
@@ -321,6 +387,29 @@ class ContextRegistry:
         expected_deadline,
     ):
         """Verify logical abort ownership under registry lock."""
+        if (
+            type(expected_state) is not ProtocolState
+            or type(expected_operation) is not int
+            or type(expected_revision) is not int
+            or type(expected_deadline) is not int
+        ):
+            return False
+
+        if (
+            not 0 <= expected_operation <= MAX_REVISION
+            or not 1 <= expected_revision <= MAX_REVISION
+            or not 1 <= expected_deadline <= MAX_REVISION
+        ):
+            return False
+
+        if (
+            type(handle) is not ContextHandle
+            or type(handle.context) is not ContextIdentity
+            or type(handle.generation) is not int
+            or not 1 <= handle.generation <= MAX_REVISION
+        ):
+            return False
+
         with self._lock:
             entry = self._find(handle)
 
@@ -331,6 +420,9 @@ class ContextRegistry:
                 entry.state is expected_state
                 and entry.status is OperationState.ABORT_PENDING
                 and entry.ticket is None
+                and type(entry.operation) is int
+                and type(entry.revision) is int
+                and type(entry.deadline_ms) is int
                 and entry.operation == expected_operation
                 and entry.revision == expected_revision
                 and entry.deadline_ms == expected_deadline

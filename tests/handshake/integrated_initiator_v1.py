@@ -27,6 +27,7 @@ from integrated_initiator_admission_v1 import (
 )
 from integrated_retirement_v1 import RetirementRegistry
 from integrated_worker_cleanup_v1 import cancel_for_abort
+from integrated_worker_cleanup_v1 import require_idle_binding
 from integrated_admission_v1 import AdmissionStore
 from integrated_m1_v1 import (
     build_m1,
@@ -221,12 +222,12 @@ class InitiatorCoordinator:
                 if current != revision:
                     return "UNTRUSTED", None
 
-                if not self._registry.advance(
+                if self._registry.advance(
                     handle,
                     ticket,
                     self._now(),
                     current
-                ):
+                ) is not True:
                     return "TRANSITION_REJECTED", None
 
                 abort_binding = AbortBinding(
@@ -236,13 +237,23 @@ class InitiatorCoordinator:
                     deadline=expected_deadline,
                 )
 
-                self._candidates[
-                    context.replay_key
-                ] = candidate
-
                 self._abort_bindings[
                     context.replay_key
                 ] = abort_binding
+
+                require_idle_binding(
+                    self._registry,
+                    handle,
+                    abort_binding,
+                    message="WAIT_M2 transition binding mismatch",
+                )
+
+                # Verified transition releases local ownership.
+                ticket = None
+
+                self._candidates[
+                    context.replay_key
+                ] = candidate
 
                 success = True
 
@@ -600,25 +611,22 @@ class InitiatorCoordinator:
                     if gate != "PREREQUISITES_MET":
                         return gate
 
-                    if not self._registry.discard_ready(
+                    if self._registry.discard_ready(
                         handle, ticket
-                    ):
+                    ) is not True:
                         raise RuntimeError(
                             "Candidate discard unresolved"
                         )
 
-                    expected = (
-                        abort_binding.state,
-                        OperationState.IDLE,
-                        abort_binding.operation,
-                        revision,
-                        deadline,
+                    require_idle_binding(
+                        self._registry,
+                        handle,
+                        abort_binding,
+                        message="M2 retry binding mismatch",
                     )
 
-                    if self._registry.snapshot(handle) != expected:
-                        raise RuntimeError(
-                            "M2 retry binding mismatch"
-                        )
+                    # Verified transition releases local ownership.
+                    ticket = None
 
                     keep_context = True
 
@@ -685,12 +693,12 @@ class InitiatorCoordinator:
                 if current != revision:
                     return "UNTRUSTED"
 
-                if not self._registry.advance(
+                if self._registry.advance(
                     handle,
                     ticket,
                     self._now(),
                     current,
-                ):
+                ) is not True:
                     return "TRANSITION_REJECTED"
 
                 abort_binding = AbortBinding(
@@ -702,18 +710,15 @@ class InitiatorCoordinator:
 
                 self._abort_bindings[key] = abort_binding
 
-                expected = (
-                    abort_binding.state,
-                    OperationState.IDLE,
-                    abort_binding.operation,
-                    revision,
-                    deadline,
+                require_idle_binding(
+                    self._registry,
+                    handle,
+                    abort_binding,
+                    message="M2 transition binding mismatch",
                 )
 
-                if self._registry.snapshot(handle) != expected:
-                    raise RuntimeError(
-                        "M2 transition binding mismatch"
-                    )
+                # Verified transition releases local ownership.
+                ticket = None
 
                 self._m3_candidates[key] = candidate
 

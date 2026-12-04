@@ -237,9 +237,6 @@ class InitiatorCoordinator:
                     deadline=expected_deadline,
                 )
 
-                self._abort_bindings[
-                    context.replay_key
-                ] = abort_binding
 
                 require_idle_binding(
                     self._registry,
@@ -250,6 +247,10 @@ class InitiatorCoordinator:
 
                 # Verified transition releases local ownership.
                 ticket = None
+
+                self._abort_bindings[
+                    context.replay_key
+                ] = abort_binding
 
                 self._candidates[
                     context.replay_key
@@ -708,7 +709,6 @@ class InitiatorCoordinator:
                     deadline=deadline,
                 )
 
-                self._abort_bindings[key] = abort_binding
 
                 require_idle_binding(
                     self._registry,
@@ -719,6 +719,8 @@ class InitiatorCoordinator:
 
                 # Verified transition releases local ownership.
                 ticket = None
+
+                self._abort_bindings[key] = abort_binding
 
                 self._m3_candidates[key] = candidate
 

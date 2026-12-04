@@ -13,6 +13,7 @@ from integrated_v1 import (
 from test_integrated_m2_adversarial_v1 import (
     M2AdversarialRegression,
 )
+from integrated_worker_cleanup_v1 import AbortBinding
 
 
 class M2BindingRegression:
@@ -347,8 +348,22 @@ class M2BindingRegression:
         self.prepare_context()
 
         advance = self.registry.advance
+        binding_before = []
 
         def corrupt_advance(*args):
+
+            previous = self.coordinator._abort_bindings[
+                self.key
+            ]
+
+            self.assertIs(type(previous), AbortBinding)
+            self.assertIs(
+                previous.state, ProtocolState.WAIT_M2
+            )
+            self.assertEqual(previous.operation, 2)
+
+            binding_before.append(previous)
+
             result = advance(*args)
 
             self.assertIs(result, True)
@@ -371,11 +386,26 @@ class M2BindingRegression:
                 destroyed=True,
             )
 
+        self.assertEqual(len(binding_before), 1)
+
+        binding = self.coordinator._abort_bindings[
+            self.key
+        ]
+
+        self.assertIs(binding, binding_before[0])
+
         self.assertIs(
-            self.coordinator._abort_bindings[
-                self.key
-            ].state,
-            ProtocolState.WAIT_M4,
+            binding.state, ProtocolState.WAIT_M2
+        )
+
+        self.assertEqual(binding.operation, 2)
+
+        self.assertEqual(
+            binding.revision, self.binding.revision
+        )
+
+        self.assertEqual(
+            binding.deadline, self.binding.deadline
         )
 
     def test_08_staged_cancellation_corruption(self):

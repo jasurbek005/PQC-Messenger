@@ -376,7 +376,6 @@ class ResponderCoordinator:
                     deadline=admission.deadline_ms,
                 )
 
-                self._abort_bindings[key] = abort_binding
 
                 require_idle_binding(
                     self._registry,
@@ -387,6 +386,8 @@ class ResponderCoordinator:
 
                 # Verified transition releases local ownership.
                 ticket = None
+
+                self._abort_bindings[key] = abort_binding
 
                 self._candidates[key] = candidate
 

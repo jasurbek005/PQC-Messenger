@@ -25,7 +25,15 @@ class FalseAdvanceRegression:
 
         captured = []
 
+        binding_before = []
+
         def fake_advance(handle, ticket, *args, **kwargs):
+
+            binding_key = handle.context.replay_key
+            binding_before.append((
+                binding_key in coordinator._abort_bindings,
+                coordinator._abort_bindings.get(binding_key),
+            ))
 
             snapshot = registry.snapshot(handle)
 
@@ -137,17 +145,17 @@ class FalseAdvanceRegression:
             False,
         )
 
-        binding = coordinator._abort_bindings[key]
-
-        self.assertEqual(
-            binding,
-            AbortBinding(
-                state=self.target_state,
-                operation=snapshot[2],
-                revision=snapshot[3],
-                deadline=snapshot[4],
-            ),
-        )
+        self.assertEqual(len(binding_before), 1)
+        existed, previous_binding = binding_before[0]
+        if existed:
+            self.assertIs(
+                coordinator._abort_bindings[key],
+                previous_binding,
+            )
+        else:
+            self.assertNotIn(
+                key, coordinator._abort_bindings
+            )
 
         self.assertNotIn(
             key, coordinator._candidates

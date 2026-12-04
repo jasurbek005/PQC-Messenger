@@ -59,6 +59,7 @@ class ResponderBindingRegression:
         registry = coordinator._registry
 
         captured = []
+        binding_before_advance = []
 
         original_register = registry.register
         original_issue = registry.issue
@@ -145,6 +146,20 @@ class ResponderBindingRegression:
             return result
 
         def advance_fault(handle, ticket, *args):
+
+            key = handle.context.replay_key
+
+            previous = coordinator._abort_bindings[key]
+
+            self.assertIs(type(previous), AbortBinding)
+
+            self.assertIs(
+                previous.state, ProtocolState.PRE_M2
+            )
+
+            self.assertEqual(previous.operation, 1)
+
+            binding_before_advance.append(previous)
 
             result = original_advance(
                 handle, ticket, *args
@@ -390,15 +405,24 @@ class ResponderBindingRegression:
                 expected_operation,
             )
 
-        expected_state = (
-            ProtocolState.WAIT_M3
-            if phase == "advance"
-            else ProtocolState.PRE_M2
+        self.assertIs(
+            binding.state, ProtocolState.PRE_M2
         )
 
-        self.assertIs(
-            binding.state, expected_state
-        )
+        if phase == "advance":
+
+            self.assertEqual(
+                len(binding_before_advance), 1
+            )
+
+            self.assertIs(
+                binding, binding_before_advance[0]
+            )
+
+        else:
+            self.assertEqual(
+                binding_before_advance, []
+            )
 
         self.assertEqual(
             coordinator.receive_m1(self.frame(2)),

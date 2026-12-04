@@ -8,16 +8,34 @@ Not an orphan recovery authorization mechanism.
 import os
 import stat
 from pathlib import Path
+from functools import wraps
+from threading import RLock
 
 from integrated_fork_isolation_v1 import (
     register_owner,
+    release_retention,
+    retain_owner,
     unregister_owner,
 )
 
 from integrated_ownership_v1 import (
+    OwnershipCleanupFailed,
     OwnershipInvalid,
     ProcessOwnership,
 )
+
+
+def _serialized(method):
+    """Serialize database lifecycle calls after PID validation."""
+
+    @wraps(method)
+    def guarded(self, *args, **kwargs):
+        self._require_process()
+
+        with self._mutex:
+            return method(self, *args, **kwargs)
+
+    return guarded
 
 
 class DatabaseOwnership:
@@ -25,9 +43,13 @@ class DatabaseOwnership:
 
     Supports cooperating Linux processes only.
     Controlled Python fork is supported at quiescent
-    lifecycle boundaries only. Concurrent lifecycle calls,
-    native fork, and inherited SQLite connections
+    lifecycle boundaries only. Concurrent fork and lifecycle
+    activity, native fork, and inherited SQLite connections
     are unsupported.
+
+    Public lifecycle calls are serialized. The private
+    process owner must not be operated independently.
+    Operation tokens require cooperating resource cleanup.
     """
 
     def __init__(self, database_path):
@@ -73,6 +95,7 @@ class DatabaseOwnership:
         self._directory_identity = None
         self._database_identity = None
         self._database_fd = None
+        self._mutex = RLock()
 
         register_owner(self)
 
@@ -102,6 +125,11 @@ class DatabaseOwnership:
                 "Fork isolation requires child process"
             )
 
+        if self._state == "CLEANUP_FAILED":
+            raise OwnershipCleanupFailed(
+                "Inherited database cleanup is uncertain"
+            )
+
         fd = self._database_fd
 
         self._database_fd = None
@@ -114,6 +142,33 @@ class DatabaseOwnership:
 
         # ProcessOwnership is isolated independently
         # by the shared fork registry.
+
+    def _close_database_descriptor_once(self, fd):
+        """Never retry an uncertain descriptor close."""
+
+        if fd is None:
+            return
+
+        try:
+            os.close(fd)
+
+        except BaseException:
+            self._state = "CLEANUP_FAILED"
+
+            with self._owner._mutex:
+                self._owner._lifecycle.invalidate()
+
+            raise
+
+    def _close_process_owner(self):
+        """Propagate uncertain inner ownership cleanup."""
+
+        try:
+            self._owner.close()
+
+        except BaseException:
+            self._state = "CLEANUP_FAILED"
+            raise
 
     @staticmethod
     def _identity(info):
@@ -199,6 +254,7 @@ class DatabaseOwnership:
 
         return identity
 
+    @_serialized
     def acquire(self, *, create=False):
         self._require_process()
 
@@ -213,6 +269,8 @@ class DatabaseOwnership:
             )
 
         fd = None
+
+        retain_owner(self)
 
         try:
             directory = self._validate_directory()
@@ -279,14 +337,17 @@ class DatabaseOwnership:
         except BaseException:
             self._state = "INVALID"
 
-            try:
-                if fd is not None:
-                    os.close(fd)
-            finally:
-                self._owner.close()
+            # Database cleanup must succeed before
+            # attempting to release the process lock.
+            self._close_database_descriptor_once(fd)
+
+            self._close_process_owner()
+
+            release_retention(self)
 
             raise
 
+    @_serialized
     def require_held(self):
         self._require_process()
 
@@ -323,27 +384,66 @@ class DatabaseOwnership:
 
         except BaseException:
             self._state = "INVALID"
+
+            with self._owner._mutex:
+                self._owner._lifecycle.invalidate()
+
             raise
 
+    @property
+    @_serialized
+    def active_count(self):
+        return self._owner.active_count
+
+    @_serialized
+    def begin_operation(self, kind):
+        """Admit work under verified database ownership."""
+
+        self.require_held()
+
+        return self._owner.begin_operation(kind)
+
+    @_serialized
+    def require_operation(self, token):
+        """Verify database identity and exact active token."""
+
+        self.require_held()
+        self._owner.require_operation(token)
+
+    @_serialized
+    def finish_operation(self, token):
+        """Retire a token after verified resource cleanup."""
+
+        self._owner.finish_operation(token)
+
+    @_serialized
     def close(self):
         self._require_process()
 
         if self._state == "CLOSED":
             return
 
-        fd = self._database_fd
+        if self._state == "CLEANUP_FAILED":
+            raise OwnershipCleanupFailed(
+                "Previous database cleanup is uncertain"
+            )
 
-        self._database_fd = None
-        self._database_identity = None
-        self._directory_identity = None
-        self._state = "INVALID"
+        # Lock order: database -> process -> lifecycle.
+        # Seal before closing either descriptor.
+        with self._owner._mutex:
+            self._owner._lifecycle.seal()
 
-        try:
-            if fd is not None:
-                os.close(fd)
-        finally:
-            self._owner.close()
+            fd = self._database_fd
 
-        self._state = "CLOSED"
+            self._database_fd = None
+            self._database_identity = None
+            self._directory_identity = None
+            self._state = "INVALID"
 
-        unregister_owner(self)
+            self._close_database_descriptor_once(fd)
+
+            self._close_process_owner()
+
+            self._state = "CLOSED"
+
+            unregister_owner(self)

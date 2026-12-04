@@ -9,21 +9,42 @@ native fork, and duplicated descriptors are unsupported.
 
 import os
 import weakref
+from threading import RLock
 
 
 _owners = weakref.WeakSet()
+_retained_owners = set()
+_registry_mutex = RLock()
 
 
 def register_owner(owner):
     """Track an owner without extending its lifetime."""
 
-    _owners.add(owner)
+    with _registry_mutex:
+        _owners.add(owner)
+
+
+def retain_owner(owner):
+    """Retain an owner before descriptor acquisition."""
+
+    with _registry_mutex:
+        _owners.add(owner)
+        _retained_owners.add(owner)
+
+
+def release_retention(owner):
+    """Release retention after successful resource cleanup."""
+
+    with _registry_mutex:
+        _retained_owners.discard(owner)
 
 
 def unregister_owner(owner):
-    """Remove an owner from fork cleanup tracking."""
+    """Remove a successfully closed owner from tracking."""
 
-    _owners.discard(owner)
+    with _registry_mutex:
+        _retained_owners.discard(owner)
+        _owners.discard(owner)
 
 
 def _after_in_child():
@@ -33,10 +54,18 @@ def _after_in_child():
     Failure to isolate inherited ownership is fatal to the child.
     """
 
+    global _registry_mutex
+
     try:
-        inherited = tuple(_owners)
+        # Controlled quiescent fork only.
+        # Do not acquire an inherited mutex in the child.
+        inherited = tuple(
+            set(_owners) | _retained_owners
+        )
 
         _owners.clear()
+        _retained_owners.clear()
+        _registry_mutex = RLock()
 
         for owner in inherited:
             owner._isolate_after_fork()

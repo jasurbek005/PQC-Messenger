@@ -9,9 +9,17 @@ import fcntl
 import os
 import stat
 from pathlib import Path
+from functools import wraps
+from threading import RLock
+
+from integrated_operation_lifecycle_v1 import (
+    OperationLifecycle,
+)
 
 from integrated_fork_isolation_v1 import (
     register_owner,
+    release_retention,
+    retain_owner,
     unregister_owner,
 )
 
@@ -28,13 +36,34 @@ class OwnershipInvalid(OwnershipError):
     """Ownership identity or lifecycle is invalid."""
 
 
+class OwnershipCleanupFailed(OwnershipInvalid):
+    """Descriptor cleanup could not be confirmed."""
+
+
+def _serialized(method):
+    """Serialize owner lifecycle calls after PID validation."""
+
+    @wraps(method)
+    def guarded(self, *args, **kwargs):
+        self._require_process()
+
+        with self._mutex:
+            return method(self, *args, **kwargs)
+
+    return guarded
+
+
 class ProcessOwnership:
     """Single-use Linux exclusive lock primitive.
 
     Requires a trusted directory and cooperating callers.
     Controlled Python fork is supported at quiescent
-    lifecycle boundaries only. Concurrent lifecycle calls,
-    native fork, and descriptor duplication are unsupported.
+    lifecycle boundaries only. Concurrent fork and lifecycle
+    activity, native fork, and descriptor duplication are
+    unsupported.
+
+    Public lifecycle calls are serialized. Operation tokens
+    track cooperating callers, not actual resource completion.
     """
 
     def __init__(self, lock_path):
@@ -50,6 +79,8 @@ class ProcessOwnership:
         self._fd = None
         self._identity = None
         self._state = "NEW"
+        self._mutex = RLock()
+        self._lifecycle = OperationLifecycle()
 
         register_owner(self)
 
@@ -71,6 +102,11 @@ class ProcessOwnership:
                 "Fork isolation requires child process"
             )
 
+        if self._state == "CLEANUP_FAILED":
+            raise OwnershipCleanupFailed(
+                "Inherited descriptor cleanup is uncertain"
+            )
+
         fd = self._fd
 
         self._fd = None
@@ -79,6 +115,22 @@ class ProcessOwnership:
 
         if fd is not None:
             os.close(fd)
+
+    def _close_descriptor_once(self, fd):
+        """Close a descriptor without retrying uncertain cleanup."""
+
+        if fd is None:
+            return
+
+        try:
+            os.close(fd)
+
+        except BaseException:
+            self._state = "CLEANUP_FAILED"
+
+            # Keep retention. The descriptor number
+            # must never be reused for cleanup.
+            raise
 
     @staticmethod
     def _validate_file(info):
@@ -127,6 +179,7 @@ class ProcessOwnership:
 
         return identity
 
+    @_serialized
     def acquire(self):
         self._require_process()
 
@@ -136,6 +189,8 @@ class ProcessOwnership:
             )
 
         fd = None
+
+        retain_owner(self)
 
         try:
             fd = os.open(
@@ -177,6 +232,8 @@ class ProcessOwnership:
                     "Lock identity changed"
                 )
 
+            self._lifecycle.activate()
+
             self._identity = after
             self._fd = fd
             self._state = "HELD"
@@ -185,12 +242,15 @@ class ProcessOwnership:
             self._state = "INVALID"
             self._fd = None
             self._identity = None
+            self._lifecycle.invalidate()
 
-            if fd is not None:
-                os.close(fd)
+            self._close_descriptor_once(fd)
+
+            release_retention(self)
 
             raise
 
+    @_serialized
     def require_held(self):
         self._require_process()
 
@@ -220,13 +280,51 @@ class ProcessOwnership:
 
         except BaseException:
             self._state = "INVALID"
+            self._lifecycle.invalidate()
             raise
 
+    @property
+    @_serialized
+    def active_count(self):
+        return self._lifecycle.active_count
+
+    @_serialized
+    def begin_operation(self, kind):
+        """Admit work only under verified ownership."""
+
+        self.require_held()
+
+        return self._lifecycle.begin(kind)
+
+    @_serialized
+    def require_operation(self, token):
+        """Verify both ownership and exact active token."""
+
+        self.require_held()
+        self._lifecycle.require_active(token)
+
+    @_serialized
+    def finish_operation(self, token):
+        """Retire a token after its resource is safely drained."""
+
+        # Completion remains possible after invalidation.
+        self._lifecycle.finish(token)
+
+    @_serialized
     def close(self):
         self._require_process()
 
         if self._state == "CLOSED":
             return
+
+        if self._state == "CLEANUP_FAILED":
+            raise OwnershipCleanupFailed(
+                "Previous descriptor cleanup is uncertain"
+            )
+
+        # Seal before touching the descriptor. A busy
+        # lifecycle must leave ownership unchanged.
+        self._lifecycle.seal()
 
         fd = self._fd
 
@@ -234,8 +332,7 @@ class ProcessOwnership:
         self._identity = None
         self._state = "INVALID"
 
-        if fd is not None:
-            os.close(fd)
+        self._close_descriptor_once(fd)
 
         self._state = "CLOSED"
 

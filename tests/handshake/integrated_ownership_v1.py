@@ -10,6 +10,11 @@ import os
 import stat
 from pathlib import Path
 
+from integrated_fork_isolation_v1 import (
+    register_owner,
+    unregister_owner,
+)
+
 
 class OwnershipError(RuntimeError):
     """Ownership could not be established or verified."""
@@ -27,8 +32,9 @@ class ProcessOwnership:
     """Single-use Linux exclusive lock primitive.
 
     Requires a trusted directory and cooperating callers.
-    Fork, concurrent lifecycle calls, and descriptor
-    duplication are unsupported at this stage.
+    Controlled Python fork is supported at quiescent
+    lifecycle boundaries only. Concurrent lifecycle calls,
+    native fork, and descriptor duplication are unsupported.
     """
 
     def __init__(self, lock_path):
@@ -45,6 +51,8 @@ class ProcessOwnership:
         self._identity = None
         self._state = "NEW"
 
+        register_owner(self)
+
     @property
     def state(self):
         return self._state
@@ -54,6 +62,23 @@ class ProcessOwnership:
             raise OwnershipInvalid(
                 "Process identity mismatch"
             )
+
+    def _isolate_after_fork(self):
+        """Discard inherited child ownership without unlocking."""
+
+        if os.getpid() == self._pid:
+            raise OwnershipInvalid(
+                "Fork isolation requires child process"
+            )
+
+        fd = self._fd
+
+        self._fd = None
+        self._identity = None
+        self._state = "INVALID"
+
+        if fd is not None:
+            os.close(fd)
 
     @staticmethod
     def _validate_file(info):
@@ -213,3 +238,5 @@ class ProcessOwnership:
             os.close(fd)
 
         self._state = "CLOSED"
+
+        unregister_owner(self)

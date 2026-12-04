@@ -9,6 +9,11 @@ import os
 import stat
 from pathlib import Path
 
+from integrated_fork_isolation_v1 import (
+    register_owner,
+    unregister_owner,
+)
+
 from integrated_ownership_v1 import (
     OwnershipInvalid,
     ProcessOwnership,
@@ -19,7 +24,10 @@ class DatabaseOwnership:
     """Single-use database ownership boundary.
 
     Supports cooperating Linux processes only.
-    Concurrent lifecycle calls and fork are unsupported.
+    Controlled Python fork is supported at quiescent
+    lifecycle boundaries only. Concurrent lifecycle calls,
+    native fork, and inherited SQLite connections
+    are unsupported.
     """
 
     def __init__(self, database_path):
@@ -66,6 +74,8 @@ class DatabaseOwnership:
         self._database_identity = None
         self._database_fd = None
 
+        register_owner(self)
+
     @property
     def state(self):
         return self._state
@@ -83,6 +93,27 @@ class DatabaseOwnership:
             raise OwnershipInvalid(
                 "Process identity mismatch"
             )
+
+    def _isolate_after_fork(self):
+        """Discard inherited database descriptor in child."""
+
+        if os.getpid() == self._pid:
+            raise OwnershipInvalid(
+                "Fork isolation requires child process"
+            )
+
+        fd = self._database_fd
+
+        self._database_fd = None
+        self._database_identity = None
+        self._directory_identity = None
+        self._state = "INVALID"
+
+        if fd is not None:
+            os.close(fd)
+
+        # ProcessOwnership is isolated independently
+        # by the shared fork registry.
 
     @staticmethod
     def _identity(info):
@@ -314,3 +345,5 @@ class DatabaseOwnership:
             self._owner.close()
 
         self._state = "CLOSED"
+
+        unregister_owner(self)

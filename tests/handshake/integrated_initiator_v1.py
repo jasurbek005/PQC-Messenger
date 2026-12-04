@@ -28,6 +28,7 @@ from integrated_initiator_admission_v1 import (
 from integrated_retirement_v1 import RetirementRegistry
 from integrated_worker_cleanup_v1 import cancel_for_abort
 from integrated_worker_cleanup_v1 import require_idle_binding
+from integrated_worker_cleanup_v1 import require_running_binding
 from integrated_admission_v1 import AdmissionStore
 from integrated_m1_v1 import (
     build_m1,
@@ -185,6 +186,13 @@ class InitiatorCoordinator:
                     operation=1,
                     revision=revision,
                     deadline=expected_deadline,
+                )
+
+                require_running_binding(
+                    self._registry,
+                    handle,
+                    ticket,
+                    abort_binding,
                 )
 
                 candidate = build_m1(
@@ -531,6 +539,13 @@ class InitiatorCoordinator:
                     operation=abort_binding.operation + 1,
                     revision=revision,
                     deadline=deadline,
+                )
+
+                require_running_binding(
+                    self._registry,
+                    handle,
+                    ticket,
+                    abort_binding,
                 )
 
                 self._abort_bindings[key] = abort_binding

@@ -273,11 +273,28 @@ class M2BindingRegression:
 
             self.assertEqual(entry.operation, 3)
 
+        binding = self.coordinator._abort_bindings[
+            self.key
+        ]
+
+        self.assertIs(binding, self.binding)
+        self.assertIs(type(binding), AbortBinding)
+
+        self.assertIs(
+            binding.state,
+            ProtocolState.WAIT_M2,
+        )
+
+        self.assertEqual(binding.operation, 1)
+
         self.assertEqual(
-            self.coordinator._abort_bindings[
-                self.key
-            ].operation,
-            2,
+            binding.revision,
+            self.binding.revision,
+        )
+
+        self.assertEqual(
+            binding.deadline,
+            self.binding.deadline,
         )
 
         self.assertEqual(

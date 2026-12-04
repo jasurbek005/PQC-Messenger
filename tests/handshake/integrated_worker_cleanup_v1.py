@@ -76,6 +76,75 @@ def require_idle_binding(
         raise RuntimeError(message)
 
 
+
+def require_running_binding(
+    registry,
+    handle,
+    ticket,
+    binding,
+    *,
+    message="RUNNING issue binding mismatch",
+):
+    """Verify issued ticket before publication or crypto work.
+
+    Structural and identity verification.
+    Does not provide cross-call atomicity.
+    """
+
+    if (
+        type(handle) is not ContextHandle
+        or type(handle.context) is not ContextIdentity
+        or type(handle.generation) is not int
+        or not 1 <= handle.generation <= MAX_REVISION
+        or type(binding) is not AbortBinding
+        or type(binding.state) is not ProtocolState
+        or type(binding.operation) is not int
+        or type(binding.revision) is not int
+        or type(binding.deadline) is not int
+        or not 1 <= binding.operation <= MAX_REVISION
+        or not 1 <= binding.revision <= MAX_REVISION
+        or not 1 <= binding.deadline <= MAX_REVISION
+    ):
+        raise RuntimeError(message)
+
+    if (
+        type(ticket) is not OperationTicket
+        or type(ticket.context) is not ContextIdentity
+        or type(ticket.generation) is not int
+        or type(ticket.operation) is not int
+        or type(ticket.revision) is not int
+        or type(ticket.deadline_ms) is not int
+        or type(ticket.expected_state) is not ProtocolState
+        or ticket.context != handle.context
+        or ticket.generation != handle.generation
+        or ticket.operation != binding.operation
+        or ticket.revision != binding.revision
+        or ticket.deadline_ms != binding.deadline
+        or ticket.expected_state is not binding.state
+    ):
+        raise RuntimeError(message)
+
+    current = registry.snapshot(handle)
+
+    if (
+        type(current) is not tuple
+        or len(current) != 5
+        or current[0] is not binding.state
+        or current[1] is not OperationState.RUNNING
+        or type(current[2]) is not int
+        or type(current[3]) is not int
+        or type(current[4]) is not int
+        or current[2] != binding.operation
+        or current[3] != binding.revision
+        or current[4] != binding.deadline
+    ):
+        raise RuntimeError(message)
+
+    if registry.owns_running(handle, ticket) is not True:
+        raise RuntimeError(message)
+
+
+
 def cancel_for_abort(
     registry, handle, ticket, revision,
     *, binding,

@@ -402,6 +402,7 @@ class M3BindingRegression:
             1
             if phase in (
                 "initial",
+                "issue",
                 "issue_exception",
             )
             else 2

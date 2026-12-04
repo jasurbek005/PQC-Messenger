@@ -26,6 +26,7 @@ from integrated_worker_cleanup_v1 import (
     cancel_for_abort,
 )
 from integrated_worker_cleanup_v1 import require_idle_binding
+from integrated_worker_cleanup_v1 import require_running_binding
 from integrated_m2_v1 import M2Candidate, build_m2
 
 from integrated_m4_v1 import M4Candidate, build_m4
@@ -235,6 +236,13 @@ class ResponderCoordinator:
                     operation=1,
                     revision=revision,
                     deadline=admission.deadline_ms,
+                )
+
+                require_running_binding(
+                    self._registry,
+                    handle,
+                    ticket,
+                    abort_binding,
                 )
 
                 self._abort_bindings[key] = abort_binding
@@ -623,6 +631,13 @@ class ResponderCoordinator:
                     operation=abort_binding.operation + 1,
                     revision=revision,
                     deadline=deadline,
+                )
+
+                require_running_binding(
+                    self._registry,
+                    handle,
+                    ticket,
+                    abort_binding,
                 )
 
                 self._abort_bindings[key] = abort_binding

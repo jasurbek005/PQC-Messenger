@@ -5,6 +5,7 @@ SIGKILL is not a physical power-loss simulation.
 """
 
 import os
+import json
 import signal
 import subprocess
 import sys
@@ -123,9 +124,9 @@ def responder_fixture():
         )
 
 
-def make_binding(role):
+def make_fixture(role):
     if role is Role.RESPONDER:
-        context, th5, _, _ = responder_fixture()
+        context, th5, m3, m4 = responder_fixture()
     else:
         context = ContextIdentity(
             role,
@@ -134,29 +135,57 @@ def make_binding(role):
             b"H" * 32,
         )
         th5 = b"T" * 64
+        m3 = m4 = None
+
+    return {
+        "role": role.name,
+        "local": context.local_identity.hex(),
+        "peer": context.peer_identity.hex(),
+        "hid": context.handshake_id.hex(),
+        "th5": th5.hex(),
+        "m3": None if m3 is None else m3.hex(),
+        "m4": None if m4 is None else m4.hex(),
+    }
+
+
+def make_binding(fixture):
+    context = ContextIdentity(
+        Role[fixture["role"]],
+        bytes.fromhex(fixture["local"]),
+        bytes.fromhex(fixture["peer"]),
+        bytes.fromhex(fixture["hid"]),
+    )
 
     return InstallationBinding(
         context,
         b"I" * 32,
-        th5,
+        bytes.fromhex(fixture["th5"]),
         1,
         1,
     )
 
 
-def frame_arguments(binding):
+def frame_arguments(binding, fixture):
+    from integrated_crypto_v1 import checked_frame
+
+    if make_binding(fixture) != binding:
+        raise RuntimeError("Fixture binding mismatch")
+
     if binding.context.role is Role.INITIATOR:
+        if fixture["m3"] is not None or fixture["m4"] is not None:
+            raise RuntimeError("Unexpected initiator frames")
         return {}
 
-    context, th5, m3, m4 = responder_fixture()
+    m3 = bytes.fromhex(fixture["m3"])
+    m4 = bytes.fromhex(fixture["m4"])
 
-    if context != binding.context or th5 != binding.th5:
-        raise RuntimeError("Responder fixture mismatch")
+    checked_frame(m3, 3, binding.context.handshake_id)
+    checked_frame(m4, 4, binding.context.handshake_id)
 
     return {"m3": m3, "m4": m4}
 
 
-def install(store, binding, checkpoint=None):
+def install(store, binding, fixture, checkpoint=None):
     return store.install(
         binding,
         1,
@@ -164,13 +193,17 @@ def install(store, binding, checkpoint=None):
         NOW,
         DEADLINE,
         checkpoint=checkpoint,
-        **frame_arguments(binding),
+        **frame_arguments(binding, fixture),
     )
 
 
-def child(path, mode, role_name, target):
+def child(path, mode, role_name, target, fixture_path):
     role = Role[role_name]
-    binding = make_binding(role)
+    fixture = json.loads(Path(fixture_path).read_text())
+    binding = make_binding(fixture)
+
+    if binding.context.role is not role:
+        raise RuntimeError("Child role mismatch")
     store = RecoveryStore(path, mode)
 
     def checkpoint(name):
@@ -184,6 +217,7 @@ def child(path, mode, role_name, target):
     result = install(
         store,
         binding,
+        fixture,
         checkpoint,
     )
 
@@ -211,7 +245,11 @@ class InstallationCrashRegression(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "crash.db")
 
-            binding = make_binding(role)
+            fixture = make_fixture(role)
+            fixture_path = Path(tmp) / "fixture.json"
+            fixture_path.write_text(json.dumps(fixture))
+
+            binding = make_binding(fixture)
             context = binding.context
             store = RecoveryStore(path, mode)
 
@@ -256,6 +294,7 @@ class InstallationCrashRegression(unittest.TestCase):
                     mode,
                     role.name,
                     target,
+                    str(fixture_path),
                 ],
                 capture_output=True,
                 text=True,
@@ -364,7 +403,7 @@ class InstallationCrashRegression(unittest.TestCase):
                 else:
                     from integrated_v1 import CACHE_TTL_MS
 
-                    frames = frame_arguments(binding)
+                    frames = frame_arguments(binding, fixture)
 
                     self.assertEqual(
                         records["completion"],
@@ -404,7 +443,7 @@ class InstallationCrashRegression(unittest.TestCase):
                 )
 
                 self.assertEqual(
-                    install(reopened, binding),
+                    install(reopened, binding, fixture),
                     "INVALID_INTENT_STATE",
                 )
 
@@ -486,7 +525,7 @@ class InstallationCrashRegression(unittest.TestCase):
                 )
 
                 self.assertEqual(
-                    install(reopened, binding),
+                    install(reopened, binding, fixture),
                     "STALE_FENCE",
                 )
 

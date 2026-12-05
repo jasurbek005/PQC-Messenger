@@ -48,7 +48,8 @@ class DatabaseOwnership:
     are unsupported.
 
     Public lifecycle calls are serialized. The private
-    process owner must not be operated independently.
+    process owner requires database-owned authority for
+    delegated lifecycle operations.
     Operation tokens require cooperating resource cleanup.
     """
 
@@ -86,8 +87,11 @@ class DatabaseOwnership:
             path.name + ".owner.lock"
         )
 
+        self.__owner_authority = object()
+
         self._owner = ProcessOwnership(
-            self._lock_path
+            self._lock_path,
+            authority=self.__owner_authority,
         )
 
         self._pid = os.getpid()
@@ -164,7 +168,9 @@ class DatabaseOwnership:
         """Propagate uncertain inner ownership cleanup."""
 
         try:
-            self._owner.close()
+            self._owner.close(
+                authority=self.__owner_authority
+            )
 
         except BaseException:
             self._state = "CLEANUP_FAILED"
@@ -275,7 +281,9 @@ class DatabaseOwnership:
         try:
             directory = self._validate_directory()
 
-            self._owner.acquire()
+            self._owner.acquire(
+                authority=self.__owner_authority
+            )
 
             if self._validate_directory() != directory:
                 raise OwnershipInvalid(
@@ -322,7 +330,9 @@ class DatabaseOwnership:
                 fd
             )
 
-            self._owner.require_held()
+            self._owner.require_held(
+                authority=self.__owner_authority
+            )
 
             if self._validate_directory() != directory:
                 raise OwnershipInvalid(
@@ -362,7 +372,9 @@ class DatabaseOwnership:
             )
 
         try:
-            self._owner.require_held()
+            self._owner.require_held(
+                authority=self.__owner_authority
+            )
 
             if (
                 self._validate_directory()
@@ -401,20 +413,29 @@ class DatabaseOwnership:
 
         self.require_held()
 
-        return self._owner.begin_operation(kind)
+        return self._owner.begin_operation(
+            kind,
+            authority=self.__owner_authority,
+        )
 
     @_serialized
     def require_operation(self, token):
         """Verify database identity and exact active token."""
 
         self.require_held()
-        self._owner.require_operation(token)
+        self._owner.require_operation(
+            token,
+            authority=self.__owner_authority,
+        )
 
     @_serialized
     def finish_operation(self, token):
         """Retire a token after verified resource cleanup."""
 
-        self._owner.finish_operation(token)
+        self._owner.finish_operation(
+            token,
+            authority=self.__owner_authority,
+        )
 
     @_serialized
     def close(self):

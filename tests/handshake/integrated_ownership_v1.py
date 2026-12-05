@@ -44,10 +44,11 @@ def _serialized(method):
     """Serialize owner lifecycle calls after PID validation."""
 
     @wraps(method)
-    def guarded(self, *args, **kwargs):
+    def guarded(self, *args, authority=None, **kwargs):
         self._require_process()
 
         with self._mutex:
+            self._require_authority(authority)
             return method(self, *args, **kwargs)
 
     return guarded
@@ -64,9 +65,14 @@ class ProcessOwnership:
 
     Public lifecycle calls are serialized. Operation tokens
     track cooperating callers, not actual resource completion.
+
+    A managed owner requires its exact authority object for
+    lifecycle operations. Standalone owners use None.
+    This is an API discipline boundary, not protection
+    against arbitrary Python code execution.
     """
 
-    def __init__(self, lock_path):
+    def __init__(self, lock_path, *, authority=None):
         path = Path(lock_path)
 
         if not path.is_absolute():
@@ -75,6 +81,7 @@ class ProcessOwnership:
             )
 
         self._path = path
+        self.__authority = authority
         self._pid = os.getpid()
         self._fd = None
         self._identity = None
@@ -87,6 +94,12 @@ class ProcessOwnership:
     @property
     def state(self):
         return self._state
+
+    def _require_authority(self, authority):
+        if authority is not self.__authority:
+            raise OwnershipInvalid(
+                "Process owner authority mismatch"
+            )
 
     def _require_process(self):
         if os.getpid() != self._pid:
@@ -284,15 +297,19 @@ class ProcessOwnership:
             raise
 
     @property
-    @_serialized
     def active_count(self):
-        return self._lifecycle.active_count
+        self._require_process()
+
+        with self._mutex:
+            return self._lifecycle.active_count
 
     @_serialized
     def begin_operation(self, kind):
         """Admit work only under verified ownership."""
 
-        self.require_held()
+        self.require_held(
+            authority=self.__authority
+        )
 
         return self._lifecycle.begin(kind)
 
@@ -300,7 +317,9 @@ class ProcessOwnership:
     def require_operation(self, token):
         """Verify both ownership and exact active token."""
 
-        self.require_held()
+        self.require_held(
+            authority=self.__authority
+        )
         self._lifecycle.require_active(token)
 
     @_serialized

@@ -9,6 +9,8 @@ import os
 import stat
 from pathlib import Path
 from functools import wraps
+from contextlib import contextmanager
+from integrated_operation_lifecycle_v1 import LifecycleBusy
 from threading import RLock
 
 from integrated_fork_isolation_v1 import (
@@ -29,10 +31,11 @@ def _serialized(method):
     """Serialize database lifecycle calls after PID validation."""
 
     @wraps(method)
-    def guarded(self, *args, **kwargs):
+    def guarded(self, *args, authority=None, **kwargs):
         self._require_process()
 
         with self._mutex:
+            self._require_authority(authority)
             return method(self, *args, **kwargs)
 
     return guarded
@@ -51,9 +54,14 @@ class DatabaseOwnership:
     process owner requires database-owned authority for
     delegated lifecycle operations.
     Operation tokens require cooperating resource cleanup.
+
+    Managed database owners require their exact runtime
+    authority for lifecycle operations. Standalone owners
+    use None. This is a cooperating-caller API boundary,
+    not a sandbox against arbitrary Python execution.
     """
 
-    def __init__(self, database_path):
+    def __init__(self, database_path, *, authority=None):
         raw = os.fspath(database_path)
 
         if type(raw) is not str:
@@ -87,6 +95,7 @@ class DatabaseOwnership:
             path.name + ".owner.lock"
         )
 
+        self.__authority = authority
         self.__owner_authority = object()
 
         self._owner = ProcessOwnership(
@@ -100,6 +109,7 @@ class DatabaseOwnership:
         self._database_identity = None
         self._database_fd = None
         self._mutex = RLock()
+        self.__cleanup_in_progress = False
 
         register_owner(self)
 
@@ -114,6 +124,12 @@ class DatabaseOwnership:
     @property
     def lock_path(self):
         return self._lock_path
+
+    def _require_authority(self, authority):
+        if authority is not self.__authority:
+            raise OwnershipInvalid(
+                "Database owner authority mismatch"
+            )
 
     def _require_process(self):
         if os.getpid() != self._pid:
@@ -361,6 +377,11 @@ class DatabaseOwnership:
     def require_held(self):
         self._require_process()
 
+        if self.__cleanup_in_progress:
+            raise LifecycleBusy(
+                "Connection cleanup in progress"
+            )
+
         if (
             self._state != "HELD"
             or self._database_fd is None
@@ -403,15 +424,19 @@ class DatabaseOwnership:
             raise
 
     @property
-    @_serialized
     def active_count(self):
-        return self._owner.active_count
+        self._require_process()
+
+        with self._mutex:
+            return self._owner.active_count
 
     @_serialized
     def begin_operation(self, kind):
         """Admit work under verified database ownership."""
 
-        self.require_held()
+        self.require_held(
+            authority=self.__authority
+        )
 
         return self._owner.begin_operation(
             kind,
@@ -422,11 +447,66 @@ class DatabaseOwnership:
     def require_operation(self, token):
         """Verify database identity and exact active token."""
 
-        self.require_held()
+        self.require_held(
+            authority=self.__authority
+        )
         self._owner.require_operation(
             token,
             authority=self.__owner_authority,
         )
+
+    @contextmanager
+    def connection_cleanup(self, *, authority=None):
+        """Serialize managed cleanup against admission and release.
+
+        Cleanup remains available for other existing
+        resources after owner-wide failure.
+
+        This is a cooperating-caller API boundary.
+        No automatic failure reset is provided.
+        """
+
+        self._require_process()
+
+        with self._mutex:
+            self._require_authority(authority)
+
+            if self.__authority is None:
+                raise OwnershipInvalid(
+                    "Managed cleanup authority required"
+                )
+
+            if self.__cleanup_in_progress:
+                raise LifecycleBusy(
+                    "Connection cleanup already in progress"
+                )
+
+            if self._state not in (
+                "HELD",
+                "INVALID",
+                "CLEANUP_FAILED",
+            ):
+                raise OwnershipInvalid(
+                    "Database cleanup is unavailable"
+                )
+
+            self.__cleanup_in_progress = True
+
+            try:
+                yield
+
+            except BaseException:
+                # Record failure before releasing the
+                # serialization boundary.
+                self._state = "CLEANUP_FAILED"
+
+                with self._owner._mutex:
+                    self._owner._lifecycle.invalidate()
+
+                raise
+
+            finally:
+                self.__cleanup_in_progress = False
 
     @_serialized
     def finish_operation(self, token):
@@ -440,6 +520,11 @@ class DatabaseOwnership:
     @_serialized
     def close(self):
         self._require_process()
+
+        if self.__cleanup_in_progress:
+            raise LifecycleBusy(
+                "Connection cleanup in progress"
+            )
 
         if self._state == "CLOSED":
             return

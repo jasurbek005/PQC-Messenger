@@ -130,7 +130,7 @@ def run_scenario(scenario):
                 return result
 
         real_connect = sqlite3.connect
-        original_begin = owner.begin_operation
+        original_begin = owner.begin_connection_operation
 
         def connect(*args, **kwargs):
 
@@ -145,11 +145,26 @@ def run_scenario(scenario):
 
             return raw
 
-        def begin(kind, *, authority):
+        def begin(resource, *, authority, permit=None):
+
+            require(
+                len(tokens) < 2,
+                "Unexpected token admission",
+            )
+
+            expected_resource = (
+                first if not tokens else second
+            )
+
+            require(
+                resource is expected_resource,
+                "Wrong token acquisition resource",
+            )
 
             token = original_begin(
-                kind,
+                resource,
                 authority=authority,
+                permit=permit,
             )
 
             tokens.append(token)
@@ -161,7 +176,7 @@ def run_scenario(scenario):
             new=connect,
         ), patch.object(
             owner,
-            "begin_operation",
+            "begin_connection_operation",
             new=begin,
         ):
 
@@ -226,9 +241,14 @@ def run_scenario(scenario):
 
         elif scenario.startswith("token_"):
 
-            original = owner.finish_operation
+            original = owner.finish_connection_operation
 
-            def finish(token, *, authority):
+            def finish(resource, token, *, authority):
+
+                require(
+                    resource is first,
+                    "Wrong token retirement resource",
+                )
 
                 require(
                     token is tokens[0],
@@ -249,6 +269,7 @@ def run_scenario(scenario):
                 if scenario == "token_after":
 
                     original(
+                        resource,
                         token,
                         authority=authority,
                     )
@@ -264,7 +285,7 @@ def run_scenario(scenario):
 
             with patch.object(
                 owner,
-                "finish_operation",
+                "finish_connection_operation",
                 new=finish,
             ):
 

@@ -244,13 +244,14 @@ class ManagedConnection:
 
         self.__connection = None
 
-    def _fail_closed(self):
+    def _fail_closed(self, *, permit=None):
 
         self.__state = "CLEANUP_FAILED"
 
         self.__owner.mark_managed_resource_failure(
             self,
             authority=self.__authority,
+            **({"permit": permit} if permit is not None else {}),
         )
 
         self.__retained = True
@@ -267,7 +268,7 @@ class ManagedConnection:
 
         self.__retained = False
 
-    def _cleanup(self):
+    def _cleanup(self, *, permit=None):
 
         previous_state = self.__state
 
@@ -287,6 +288,7 @@ class ManagedConnection:
                 with self.__owner.connection_cleanup(
                     resource=self,
                     authority=self.__authority,
+                    **({"permit": permit} if permit is not None else {}),
                 ):
                     entered = True
                     self.__state = "CLOSING"
@@ -303,13 +305,13 @@ class ManagedConnection:
                 ):
                     self.__state = previous_state
                 else:
-                    self._fail_closed()
+                    self._fail_closed(permit=permit)
 
                 raise
 
             except BaseException:
 
-                self._fail_closed()
+                self._fail_closed(permit=permit)
                 raise
 
             self.__state = "CLOSED"
@@ -327,80 +329,78 @@ class ManagedConnection:
 
             self.__state = "OPENING"
 
-            with self.__owner._mutex:
-
-                try:
-                    self.__owner.require_held(
-                        authority=self.__authority,
-                    )
-
-                except BaseException:
-                    self.__state = "CLOSED"
-                    raise
-
-                try:
-                    self.__owner.retain_connection(
-                        self,
-                        authority=self.__authority,
-                    )
-
-                    self.__retained = True
-
-                    self.__token = (
-                        self.__owner.begin_connection_operation(
+            try:
+                with self.__owner._managed_acquisition(
+                    self, authority=self.__authority
+                ) as permit:
+                    try:
+                        self.__owner.retain_connection(
                             self,
                             authority=self.__authority,
-                        )
-                    )
-
-                except BaseException:
-                    self._fail_closed()
-                    raise
-
-                try:
-                    self.__connection = sqlite3.connect(
-                        str(self.__owner.database_path),
-                        isolation_level=None,
-                        timeout=5,
-                        check_same_thread=True,
-                    )
-
-                except sqlite3.Error:
-                    self._cleanup()
-                    raise
-
-                except BaseException:
-                    self._fail_closed()
-                    raise
-
-                try:
-                    self.__owner.require_connection_operation(
-                        self,
-                        self.__token,
-                        authority=self.__authority,
-                    )
-
-                    for statement in (
-                        "PRAGMA foreign_keys=ON",
-                        "PRAGMA synchronous=FULL",
-                    ):
-                        cursor = self.__connection.execute(
-                            statement
+                            permit=permit,
                         )
 
-                        cursor.close()
+                        self.__retained = True
 
-                    self.__owner.require_connection_operation(
-                        self,
-                        self.__token,
-                        authority=self.__authority,
-                    )
+                        self.__token = (
+                            self.__owner.begin_connection_operation(
+                                self,
+                                authority=self.__authority,
+                                permit=permit,
+                            )
+                        )
 
-                    self.__state = "OPEN"
+                    except BaseException:
+                        self._fail_closed(permit=permit)
+                        raise
 
-                except BaseException:
-                    self._cleanup()
-                    raise
+                    try:
+                        self.__connection = sqlite3.connect(
+                            str(self.__owner.database_path),
+                            isolation_level=None,
+                            timeout=5,
+                            check_same_thread=True,
+                        )
+
+                    except BaseException:
+                        self._fail_closed(permit=permit)
+                        raise
+
+                    try:
+                        self.__owner.require_connection_operation(
+                            self,
+                            self.__token,
+                            authority=self.__authority,
+                            permit=permit,
+                        )
+
+                        for statement in (
+                            "PRAGMA foreign_keys=ON",
+                            "PRAGMA synchronous=FULL",
+                        ):
+                            cursor = self.__connection.execute(
+                                statement
+                            )
+
+                            cursor.close()
+
+                        self.__owner.require_connection_operation(
+                            self,
+                            self.__token,
+                            authority=self.__authority,
+                            permit=permit,
+                            final=True,
+                        )
+
+                        self.__state = "OPEN"
+
+                    except BaseException:
+                        self._cleanup(permit=permit)
+                        raise
+            except BaseException:
+                if self.__state == "OPENING":
+                    self.__state = "CLOSED"
+                raise
 
     def close(self):
 

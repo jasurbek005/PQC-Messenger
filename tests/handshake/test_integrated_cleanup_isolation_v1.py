@@ -110,7 +110,7 @@ def failure_probe(scenario, root):
 
     assert owner.active_count == 2
 
-    original_finish = owner.finish_operation
+    original_finish = owner.finish_connection_operation
 
     def finish(*args, **kwargs):
 
@@ -134,7 +134,7 @@ def failure_probe(scenario, root):
 
     with patch.object(
         owner,
-        "finish_operation",
+        "finish_connection_operation",
         side_effect=finish,
     ):
         reject(
@@ -253,7 +253,7 @@ def atomicity_probe(scenario, root):
 
     connection.open()
 
-    original_finish = owner.finish_operation
+    original_finish = owner.finish_connection_operation
 
     entered = threading.Event()
     attempted = threading.Event()
@@ -343,7 +343,7 @@ def atomicity_probe(scenario, root):
 
     with patch.object(
         owner,
-        "finish_operation",
+        "finish_connection_operation",
         side_effect=finish,
     ):
         reject(

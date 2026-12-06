@@ -156,7 +156,7 @@ class ManagedConnectionTests(unittest.TestCase):
         return probes[0]
 
     def test_01_reentry_during_validation(self):
-        original = self.owner.require_held
+        original = self.owner._require_held_internal
         observed = []
 
         def injected(*args, **kwargs):
@@ -171,7 +171,7 @@ class ManagedConnectionTests(unittest.TestCase):
 
         with patch.object(
             self.owner,
-            "require_held",
+            "_require_held_internal",
             side_effect=injected,
         ):
             self.connection.open()
@@ -180,7 +180,7 @@ class ManagedConnectionTests(unittest.TestCase):
         self.assert_open()
 
     def test_02_reentry_during_token_admission(self):
-        original = self.owner.begin_operation
+        original = self.owner.begin_connection_operation
         observed = []
 
         def injected(*args, **kwargs):
@@ -195,7 +195,7 @@ class ManagedConnectionTests(unittest.TestCase):
 
         with patch.object(
             self.owner,
-            "begin_operation",
+            "begin_connection_operation",
             side_effect=injected,
         ):
             self.connection.open()
@@ -272,7 +272,7 @@ class ManagedConnectionTests(unittest.TestCase):
 
     def test_06_reentry_during_token_retirement(self):
         probe = self.open_with_probe()
-        original = self.owner.finish_operation
+        original = self.owner.finish_connection_operation
         observed = []
 
         def injected(*args, **kwargs):
@@ -290,7 +290,7 @@ class ManagedConnectionTests(unittest.TestCase):
 
         with patch.object(
             self.owner,
-            "finish_operation",
+            "finish_connection_operation",
             side_effect=injected,
         ):
             self.connection.close()
@@ -320,7 +320,7 @@ class ManagedConnectionTests(unittest.TestCase):
 
         self.assert_open()
 
-        original_finish = self.owner.finish_operation
+        original_finish = self.owner.finish_connection_operation
 
         def finish(*args, **kwargs):
             with self.assertRaises(
@@ -336,7 +336,7 @@ class ManagedConnectionTests(unittest.TestCase):
 
         with patch.object(
             self.owner,
-            "finish_operation",
+            "finish_connection_operation",
             side_effect=finish,
         ):
             self.connection.close()
@@ -361,8 +361,14 @@ class ManagedConnectionTests(unittest.TestCase):
                     authority=self.authority,
                 )
 
-            self.owner.require_held(
-                authority=self.authority,
+            with self.assertRaises(LifecycleBusy):
+                self.owner.require_held(
+                    authority=self.authority,
+                )
+
+            self.assertEqual(self.owner.state, "HELD")
+            self.assertEqual(
+                self.owner.retained_connection_count, 1
             )
 
             self.assertEqual(

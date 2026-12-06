@@ -120,6 +120,10 @@ class DatabaseOwnership:
         self.__cleanup_resource = None
         self.__retained_connections = {}
         self.__connection_tokens = {}
+        self.__acquisition_resource = None
+        self.__acquisition_phase = None
+        self.__acquisition_permit = None
+        self.__acquisition_step_busy = False
 
         register_owner(self)
 
@@ -163,6 +167,9 @@ class DatabaseOwnership:
         if (
             self.__retained_connections
             or self.__connection_tokens
+            or self.__acquisition_resource is not None
+            or self.__acquisition_phase is not None
+            or self.__acquisition_permit is not None
         ):
             raise OwnershipCleanupFailed(
                 "Inherited managed resources are unsupported"
@@ -393,6 +400,10 @@ class DatabaseOwnership:
 
     @_serialized
     def require_held(self):
+        self._reject_active_acquisition()
+        self._require_held_internal()
+
+    def _require_held_internal(self):
         self._require_process()
 
         if self.__cleanup_in_progress:
@@ -457,6 +468,109 @@ class DatabaseOwnership:
         with self._mutex:
             return len(self.__retained_connections)
 
+    def _reject_active_acquisition(self):
+        """Reject external operations during acquisition."""
+        self._require_process()
+
+        if (
+            self.__acquisition_resource is not None
+            or self.__acquisition_phase is not None
+            or self.__acquisition_permit is not None
+        ):
+            raise LifecycleBusy(
+                "Managed acquisition in progress"
+            )
+
+    def _require_acquisition_permit(
+        self, resource, permit, phase
+    ):
+        """Verify exact acquisition capability and phase."""
+
+        self._require_process()
+
+        if (
+            permit is None
+            or self.__acquisition_permit is not permit
+            or self.__acquisition_resource is not resource
+            or self.__acquisition_phase != phase
+        ):
+            raise OwnershipInvalid(
+                "Acquisition authorization mismatch"
+            )
+
+    def _advance_acquisition_phase(
+        self, resource, permit, expected, target
+    ):
+        """Advance only along an authorized phase edge."""
+
+        self._require_acquisition_permit(
+            resource, permit, expected
+        )
+
+        allowed = {
+            "VALIDATING": ("RETAINING",),
+            "RETAINING": ("ISSUING",),
+            "ISSUING": ("INITIALIZING",),
+            "INITIALIZING": ("VERIFYING", "CLEANING"),
+            "VERIFYING": ("PUBLISHING", "CLEANING"),
+        }
+
+        if target not in allowed.get(expected, ()):
+            raise OwnershipInvalid(
+                "Invalid acquisition phase transition"
+            )
+
+        self.__acquisition_phase = target
+
+    @contextmanager
+    def _managed_acquisition(self, resource, *, authority):
+        self._require_process()
+        with self._mutex:
+            self._require_authority(authority)
+            self._reject_active_acquisition()
+            if authority is None:
+                raise OwnershipInvalid("Managed authority required")
+            if self.__cleanup_in_progress:
+                raise LifecycleBusy("Connection cleanup in progress")
+            permit = object()
+            self.__acquisition_resource = resource
+            self.__acquisition_phase = "VALIDATING"
+            self.__acquisition_permit = permit
+            try:
+                self._require_managed_resource(resource)
+                self._require_held_internal()
+                self._advance_acquisition_phase(
+                    resource, permit, "VALIDATING", "RETAINING"
+                )
+                yield permit
+            finally:
+                self.__acquisition_permit = None
+                self.__acquisition_phase = None
+                self.__acquisition_resource = None
+
+    @contextmanager
+    def _acquisition_step(self, permit):
+        if self.__acquisition_step_busy:
+            raise LifecycleBusy("Acquisition step in progress")
+        if permit is None:
+            yield
+            return
+        self.__acquisition_step_busy = True
+        try:
+            yield
+        finally:
+            self.__acquisition_step_busy = False
+
+    def _authorize_acquisition_step(self, resource, permit, phase, target):
+        if permit is None:
+            self._reject_active_acquisition()
+        else:
+            self._require_acquisition_permit(resource, permit, phase)
+
+    def _commit_acquisition_step(self, resource, permit, phase, target):
+        if permit is not None:
+            self._advance_acquisition_phase(resource, permit, phase, target)
+
     def _require_managed_resource(self, resource):
         """Verify exact resource type and owner binding."""
 
@@ -477,30 +591,31 @@ class DatabaseOwnership:
         )
 
     @_serialized
-    def retain_connection(self, resource):
+    def retain_connection(self, resource, *, permit=None):
         """Retain an exact managed resource before acquisition."""
 
-        if self.__authority is None:
-            raise OwnershipInvalid(
-                "Managed retention authority required"
-            )
+        with self._acquisition_step(permit):
+            if self.__authority is None:
+                raise OwnershipInvalid(
+                    "Managed retention authority required"
+                )
 
-        self.require_held(
-            authority=self.__authority
-        )
+            self._authorize_acquisition_step(resource, permit, "RETAINING", "ISSUING")
+            self._require_held_internal()
 
-        self._require_managed_resource(resource)
+            self._require_managed_resource(resource)
 
-        resource._require_retention_admission()
+            resource._require_retention_admission()
 
-        key = id(resource)
+            key = id(resource)
 
-        if key in self.__retained_connections:
-            raise OwnershipInvalid(
-                "Managed resource already retained"
-            )
+            if key in self.__retained_connections:
+                raise OwnershipInvalid(
+                    "Managed resource already retained"
+                )
 
-        self.__retained_connections[key] = resource
+            self._commit_acquisition_step(resource, permit, "RETAINING", "ISSUING")
+            self.__retained_connections[key] = resource
 
     @_serialized
     def release_connection_retention(self, resource):
@@ -577,51 +692,65 @@ class DatabaseOwnership:
             )
 
     @_serialized
-    def begin_connection_operation(self, resource):
+    def begin_connection_operation(self, resource, *, permit=None):
         """Create a token bound to an exact retained resource."""
-        from integrated_managed_connection_v1 import (
-            ManagedConnection,
-        )
-
-        self.require_held(authority=self.__authority)
-
-        key = self._require_retained_resource(resource)
-
-        if key in self.__connection_tokens:
-            raise OwnershipInvalid(
-                "Managed connection token already bound"
+        with self._acquisition_step(permit):
+            from integrated_managed_connection_v1 import (
+                ManagedConnection,
             )
 
-        ManagedConnection._require_token_admission(resource)
+            self._authorize_acquisition_step(resource, permit, "ISSUING", "INITIALIZING")
+            self._require_held_internal()
 
-        token = self._owner.begin_operation(
-            OperationKind.CONNECTION,
-            authority=self.__owner_authority,
-        )
+            key = self._require_retained_resource(resource)
 
-        self.__connection_tokens[key] = token
+            if key in self.__connection_tokens:
+                raise OwnershipInvalid(
+                    "Managed connection token already bound"
+                )
 
-        return token
+            ManagedConnection._require_token_admission(resource)
+
+            self._commit_acquisition_step(resource, permit, "ISSUING", "INITIALIZING")
+            token = self._owner.begin_operation(
+                OperationKind.CONNECTION,
+                authority=self.__owner_authority,
+            )
+
+            self.__connection_tokens[key] = token
+
+            return token
 
     @_serialized
-    def require_connection_operation(self, resource, token):
+    def require_connection_operation(self, resource, token, *, permit=None, final=False):
         """Verify exact managed resource and active token."""
-        from integrated_managed_connection_v1 import (
-            ManagedConnection,
-        )
+        with self._acquisition_step(permit):
+            from integrated_managed_connection_v1 import (
+                ManagedConnection,
+            )
 
-        self._require_connection_token(resource, token)
+            self._authorize_acquisition_step(
+                resource, permit,
+                "VERIFYING" if final else "INITIALIZING",
+                "PUBLISHING" if final else "VERIFYING",
+            )
+            self._require_connection_token(resource, token)
 
-        ManagedConnection._require_token_use(
-            resource, token
-        )
+            ManagedConnection._require_token_use(
+                resource, token
+            )
 
-        self.require_held(authority=self.__authority)
+            self._require_held_internal()
 
-        self._owner.require_operation(
-            token,
-            authority=self.__owner_authority,
-        )
+            self._owner.require_operation(
+                token,
+                authority=self.__owner_authority,
+            )
+            self._commit_acquisition_step(
+                resource, permit,
+                "VERIFYING" if final else "INITIALIZING",
+                "PUBLISHING" if final else "VERIFYING",
+            )
 
     @_serialized
     def finish_connection_operation(self, resource, token):
@@ -680,41 +809,52 @@ class DatabaseOwnership:
 
     @_serialized
     def mark_managed_resource_failure(
-        self, resource=None
+        self, resource=None, *, permit=None
     ):
         """Latch uncertain managed resource ownership."""
 
-        if self.__authority is None:
-            raise OwnershipInvalid(
-                "Managed failure authority required"
-            )
+        with self._acquisition_step(permit):
+            if self.__authority is None:
+                raise OwnershipInvalid(
+                    "Managed failure authority required"
+                )
 
-        if self._state not in (
-            "HELD",
-            "INVALID",
-            "CLEANUP_FAILED",
-        ):
-            raise OwnershipInvalid(
-                "Managed failure latch is unavailable"
-            )
+            if permit is None:
+                self._reject_active_acquisition()
+            else:
+                phase = self.__acquisition_phase
+                self._require_acquisition_permit(resource, permit, phase)
+                if phase not in ("RETAINING", "ISSUING", "INITIALIZING", "VERIFYING", "PUBLISHING", "CLEANING"):
+                    raise OwnershipInvalid("Invalid acquisition failure phase")
 
-        if resource is not None:
-            self._require_managed_resource(resource)
-            resource._require_failure_retention()
+            if self._state not in (
+                "HELD",
+                "INVALID",
+                "CLEANUP_FAILED",
+            ):
+                raise OwnershipInvalid(
+                    "Managed failure latch is unavailable"
+                )
 
-        self._state = "CLEANUP_FAILED"
+            if resource is not None:
+                self._require_managed_resource(resource)
+                resource._require_failure_retention()
 
-        if resource is not None:
-            self.__retained_connections[
-                id(resource)
-            ] = resource
+            if permit is not None:
+                self.__acquisition_phase = "FAILED"
+            self._state = "CLEANUP_FAILED"
 
-        with self._owner._mutex:
-            self._owner._lifecycle.invalidate()
+            if resource is not None:
+                self.__retained_connections[
+                    id(resource)
+                ] = resource
+
+            with self._owner._mutex:
+                self._owner._lifecycle.invalidate()
 
     @contextmanager
     def connection_cleanup(
-        self, *, resource=None, authority=None
+        self, *, resource=None, authority=None, permit=None
     ):
         """Serialize managed cleanup against admission and release.
 
@@ -735,36 +875,55 @@ class DatabaseOwnership:
                     "Managed cleanup authority required"
                 )
 
-            if self.__cleanup_in_progress:
-                raise NestedConnectionCleanupBusy(
-                    "Connection cleanup already in progress"
-                )
+            with self._acquisition_step(permit):
+                if permit is None:
+                    if self.__acquisition_resource is not None:
+                        raise NestedConnectionCleanupBusy("Managed acquisition in progress")
+                    self._reject_active_acquisition()
+                else:
+                    phase = self.__acquisition_phase
+                    self._require_acquisition_permit(resource, permit, phase)
+                    if phase not in ("INITIALIZING", "VERIFYING", "PUBLISHING"):
+                        raise OwnershipInvalid("Invalid acquisition cleanup phase")
 
-            if self._state not in (
-                "HELD",
-                "INVALID",
-                "CLEANUP_FAILED",
-            ):
-                raise OwnershipInvalid(
-                    "Database cleanup is unavailable"
-                )
-
-            if resource is not None:
-                self._require_managed_resource(resource)
-
-                if (
-                    self.__retained_connections.get(
-                        id(resource)
-                    ) is not resource
-                ):
-                    raise OwnershipInvalid(
-                        "Cleanup resource is not retained"
+                if self.__cleanup_in_progress:
+                    raise NestedConnectionCleanupBusy(
+                        "Connection cleanup already in progress"
                     )
 
-                resource._require_cleanup_admission()
+                if self._state not in (
+                    "HELD",
+                    "INVALID",
+                    "CLEANUP_FAILED",
+                ):
+                    raise OwnershipInvalid(
+                        "Database cleanup is unavailable"
+                    )
 
-            self.__cleanup_in_progress = True
-            self.__cleanup_resource = resource
+                if resource is not None:
+                    self._require_managed_resource(resource)
+
+                    if (
+                        self.__retained_connections.get(
+                            id(resource)
+                        ) is not resource
+                    ):
+                        raise OwnershipInvalid(
+                            "Cleanup resource is not retained"
+                        )
+
+                    resource._require_cleanup_admission()
+
+                if permit is not None:
+                    from integrated_managed_connection_v1 import ManagedConnection
+                    key = self._require_retained_resource(resource)
+                    token = self.__connection_tokens.get(key)
+                    self._require_connection_token(resource, token)
+                    ManagedConnection._require_token_use(resource, token)
+                    self.__acquisition_phase = "CLEANING"
+
+                self.__cleanup_in_progress = True
+                self.__cleanup_resource = resource
 
             try:
                 yield
@@ -787,6 +946,8 @@ class DatabaseOwnership:
     def finish_operation(self, token):
         """Retire an unbound token after resource cleanup."""
 
+        self._reject_active_acquisition()
+
         self._reject_bound_token(token)
 
         self._owner.finish_operation(
@@ -797,6 +958,7 @@ class DatabaseOwnership:
     @_serialized
     def close(self):
         self._require_process()
+        self._reject_active_acquisition()
 
         if self.__cleanup_in_progress:
             raise LifecycleBusy(

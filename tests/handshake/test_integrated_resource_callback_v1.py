@@ -256,9 +256,14 @@ def run_scenario(scenario):
 
         if scenario == "token_self_release":
 
-            original = owner.finish_operation
+            original = owner.finish_connection_operation
 
-            def finish(token, *, authority):
+            def finish(resource, token, *, authority):
+
+                require(
+                    resource is first,
+                    "Token retirement resource mismatch",
+                )
 
                 events.append("token_retirement_callback")
 
@@ -279,13 +284,14 @@ def run_scenario(scenario):
                 )
 
                 return original(
+                    resource,
                     token,
                     authority=authority,
                 )
 
             with patch.object(
                 owner,
-                "finish_operation",
+                "finish_connection_operation",
                 new=finish,
             ):
 

@@ -201,7 +201,7 @@ def run_scenario(scenario):
             method = (
                 "retain_connection"
                 if scenario.startswith("retention")
-                else "begin_operation"
+                else "begin_connection_operation"
             )
 
             after = scenario.endswith("_after")
@@ -264,10 +264,11 @@ def run_scenario(scenario):
                     "Unexpected connect count",
                 )
 
-            verify_clean(
+            verify_failed(
                 owner,
                 connection,
                 authority,
+                1,
             )
 
         elif scenario in (
@@ -608,14 +609,11 @@ class ManagedRegistryTests(unittest.TestCase):
         original = self.owner.retain_connection
         events = []
 
-        def probe(candidate, *, authority):
-            original(candidate, authority=authority)
+        def probe(candidate, *, authority, permit=None):
+            original(candidate, authority=authority, permit=permit)
             self.verify_counts(0, 1)
 
-            with self.assertRaisesRegex(
-                OwnershipInvalid,
-                "already retained",
-            ):
+            with self.assertRaises(LifecycleBusy):
                 original(candidate, authority=authority)
 
             self.verify_counts(0, 1)
@@ -640,7 +638,7 @@ class ManagedRegistryTests(unittest.TestCase):
         original = self.owner.retain_connection
         events = []
 
-        def probe(candidate, *, authority):
+        def probe(candidate, *, authority, permit=None):
             self.verify_counts(0, 0)
 
             with self.assertRaises(OwnershipInvalid):
@@ -653,7 +651,7 @@ class ManagedRegistryTests(unittest.TestCase):
                 )
 
             self.verify_counts(0, 0)
-            original(candidate, authority=authority)
+            original(candidate, authority=authority, permit=permit)
             self.verify_counts(0, 1)
             events.append("authority_verified")
 
@@ -673,11 +671,11 @@ class ManagedRegistryTests(unittest.TestCase):
 
     def test_14_zero_token_release_blocked(self):
         resource = self.new_connection()
-        original = self.owner.begin_operation
+        original = self.owner.begin_connection_operation
         events = []
 
-        def probe(kind, *, authority):
-            self.assertIs(kind, OperationKind.CONNECTION)
+        def probe(candidate, *, authority, permit=None):
+            self.assertIs(candidate, resource)
             self.verify_counts(0, 1)
 
             with self.assertRaises(LifecycleBusy):
@@ -686,11 +684,11 @@ class ManagedRegistryTests(unittest.TestCase):
             self.verify_counts(0, 1)
             events.append("zero_token_release_rejected")
 
-            return original(kind, authority=authority)
+            return original(candidate, authority=authority, permit=permit)
 
         with patch.object(
             self.owner,
-            "begin_operation",
+            "begin_connection_operation",
             new=probe,
         ):
             resource.open()
@@ -1036,7 +1034,7 @@ def run_failure_latch_scenario(scenario):
                     return super().close()
 
             real_connect = sqlite3.connect
-            original_begin = owner.begin_operation
+            original_begin = owner.begin_connection_operation
 
             def connect(*args, **kwargs):
 
@@ -1049,11 +1047,17 @@ def run_failure_latch_scenario(scenario):
 
                 return raw
 
-            def begin(kind, *, authority):
+            def begin(candidate, *, authority, permit=None):
+
+                require(
+                    candidate is resource,
+                    "Connection resource identity mismatch",
+                )
 
                 token = original_begin(
-                    kind,
+                    candidate,
                     authority=authority,
+                    permit=permit,
                 )
 
                 tokens.append(token)
@@ -1070,7 +1074,7 @@ def run_failure_latch_scenario(scenario):
                 new=connect,
             ), patch.object(
                 owner,
-                "begin_operation",
+                "begin_connection_operation",
                 new=begin,
             ):
 
@@ -1109,7 +1113,8 @@ def run_failure_latch_scenario(scenario):
                 "Initial retention missing",
             )
 
-            owner.require_operation(
+            owner.require_connection_operation(
+                resource,
                 token,
                 authority=authority,
             )
@@ -1183,7 +1188,8 @@ def run_failure_latch_scenario(scenario):
 
                 reject(
                     OwnershipInvalid,
-                    lambda: owner.require_operation(
+                    lambda: owner.require_connection_operation(
+                        resource,
                         token,
                         authority=authority,
                     ),
@@ -1427,7 +1433,7 @@ def run_retention_atomicity_scenario(scenario):
             connection.open()
 
         method = (
-            "begin_operation"
+            "begin_connection_operation"
             if acquisition
             else "release_connection_retention"
         )

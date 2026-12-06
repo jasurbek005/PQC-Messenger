@@ -15,10 +15,7 @@ import threading
 
 from integrated_database_ownership_v1 import (
     DatabaseOwnership,
-)
-
-from integrated_operation_lifecycle_v1 import (
-    OperationKind,
+    NestedConnectionCleanupBusy,
 )
 
 from integrated_ownership_v1 import (
@@ -61,6 +58,113 @@ class ManagedConnection:
         self.__state = "NEW"
         self.__token = None
         self.__connection = None
+        self.__retained = False
+
+    def _require_resource_binding(
+        self, owner, authority
+    ):
+        """Verify immutable managed resource binding."""
+        self._require_context()
+
+        if (
+            self.__owner is not owner
+            or self.__authority is not authority
+        ):
+            raise OwnershipInvalid(
+                "Managed resource binding mismatch"
+            )
+
+    def _require_retention_admission(self):
+        """Permit retention only before resource acquisition."""
+
+        self._require_context()
+
+        if (
+            self.__state != "OPENING"
+            or self.__connection is not None
+            or self.__token is not None
+            or self.__retained
+        ):
+            raise OwnershipInvalid(
+                "Managed retention admission state mismatch"
+            )
+
+    def _require_token_admission(self):
+        self._require_context()
+
+        if (
+            self.__state != "OPENING"
+            or not self.__retained
+            or self.__connection is not None
+            or self.__token is not None
+        ):
+            raise OwnershipInvalid(
+                "Connection token admission state mismatch"
+            )
+
+    def _require_token_use(self, token):
+        self._require_context()
+
+        if (
+            self.__state not in ("OPENING", "OPEN")
+            or not self.__retained
+            or self.__connection is None
+            or self.__token is not token
+        ):
+            raise OwnershipInvalid(
+                "Connection token use state mismatch"
+            )
+
+    def _require_token_retirement(self, token):
+        self._require_context()
+
+        if (
+            self.__state != "CLOSING"
+            or not self.__retained
+            or self.__connection is not None
+            or self.__token is not token
+        ):
+            raise OwnershipInvalid(
+                "Connection token retirement state mismatch"
+            )
+
+    def _require_cleanup_admission(self):
+        """Validate a retained resource before cleanup."""
+
+        self._require_context()
+
+        if (
+            self.__state not in ("OPENING", "OPEN")
+            or not self.__retained
+        ):
+            raise OwnershipInvalid(
+                "Managed cleanup admission state mismatch"
+            )
+
+    def _require_retention_release(self):
+        """Verify completed wrapper cleanup before release."""
+
+        self._require_context()
+
+        if (
+            self.__state != "CLOSING"
+            or self.__connection is not None
+            or self.__token is not None
+            or not self.__retained
+        ):
+            raise OwnershipInvalid(
+                "Managed resource cleanup is incomplete"
+            )
+
+    def _require_failure_retention(self):
+        """Permit resource restoration only after failure."""
+
+        self._require_context()
+
+        if self.__state != "CLEANUP_FAILED":
+            raise OwnershipInvalid(
+                "Managed resource failure state mismatch"
+            )
 
     def _require_context(self):
 
@@ -89,7 +193,8 @@ class ManagedConnection:
                 "Connection is not open"
             )
 
-        self.__owner.require_operation(
+        self.__owner.require_connection_operation(
+            self,
             self.__token,
             authority=self.__authority,
         )
@@ -107,7 +212,8 @@ class ManagedConnection:
             return
 
         try:
-            self.__owner.finish_operation(
+            self.__owner.finish_connection_operation(
+                self,
                 self.__token,
                 authority=self.__authority,
             )
@@ -138,29 +244,75 @@ class ManagedConnection:
 
         self.__connection = None
 
+    def _fail_closed(self):
+
+        self.__state = "CLEANUP_FAILED"
+
+        self.__owner.mark_managed_resource_failure(
+            self,
+            authority=self.__authority,
+        )
+
+        self.__retained = True
+
+    def _release_retention(self):
+
+        if not self.__retained:
+            return
+
+        self.__owner.release_connection_retention(
+            self,
+            authority=self.__authority,
+        )
+
+        self.__retained = False
+
     def _cleanup(self):
 
-        self.__state = "CLOSING"
+        previous_state = self.__state
 
         if (
             self.__connection is None
             and self.__token is None
+            and not self.__retained
         ):
             self.__state = "CLOSED"
             return
 
-        try:
-            with self.__owner.connection_cleanup(
-                authority=self.__authority,
-            ):
-                self._close_resource()
-                self._retire_token()
+        with self.__owner._mutex:
 
-        except BaseException:
-            self.__state = "CLEANUP_FAILED"
-            raise
+            entered = False
 
-        self.__state = "CLOSED"
+            try:
+                with self.__owner.connection_cleanup(
+                    resource=self,
+                    authority=self.__authority,
+                ):
+                    entered = True
+                    self.__state = "CLOSING"
+
+                    self._close_resource()
+                    self._retire_token()
+                    self._release_retention()
+
+            except NestedConnectionCleanupBusy:
+
+                if (
+                    not entered
+                    and previous_state == "OPEN"
+                ):
+                    self.__state = previous_state
+                else:
+                    self._fail_closed()
+
+                raise
+
+            except BaseException:
+
+                self._fail_closed()
+                raise
+
+            self.__state = "CLOSED"
 
     def open(self):
 
@@ -175,48 +327,80 @@ class ManagedConnection:
 
             self.__state = "OPENING"
 
-            try:
-                self.__owner.require_held(
-                    authority=self.__authority,
-                )
+            with self.__owner._mutex:
 
-                self.__token = self.__owner.begin_operation(
-                    OperationKind.CONNECTION,
-                    authority=self.__authority,
-                )
-
-                self.__connection = sqlite3.connect(
-                    str(self.__owner.database_path),
-                    isolation_level=None,
-                    timeout=5,
-                    check_same_thread=True,
-                )
-
-                self.__owner.require_operation(
-                    self.__token,
-                    authority=self.__authority,
-                )
-
-                for statement in (
-                    "PRAGMA foreign_keys=ON",
-                    "PRAGMA synchronous=FULL",
-                ):
-                    cursor = self.__connection.execute(
-                        statement
+                try:
+                    self.__owner.require_held(
+                        authority=self.__authority,
                     )
 
-                    cursor.close()
+                except BaseException:
+                    self.__state = "CLOSED"
+                    raise
 
-                self.__owner.require_operation(
-                    self.__token,
-                    authority=self.__authority,
-                )
+                try:
+                    self.__owner.retain_connection(
+                        self,
+                        authority=self.__authority,
+                    )
 
-                self.__state = "OPEN"
+                    self.__retained = True
 
-            except BaseException:
-                self._cleanup()
-                raise
+                    self.__token = (
+                        self.__owner.begin_connection_operation(
+                            self,
+                            authority=self.__authority,
+                        )
+                    )
+
+                except BaseException:
+                    self._fail_closed()
+                    raise
+
+                try:
+                    self.__connection = sqlite3.connect(
+                        str(self.__owner.database_path),
+                        isolation_level=None,
+                        timeout=5,
+                        check_same_thread=True,
+                    )
+
+                except sqlite3.Error:
+                    self._cleanup()
+                    raise
+
+                except BaseException:
+                    self._fail_closed()
+                    raise
+
+                try:
+                    self.__owner.require_connection_operation(
+                        self,
+                        self.__token,
+                        authority=self.__authority,
+                    )
+
+                    for statement in (
+                        "PRAGMA foreign_keys=ON",
+                        "PRAGMA synchronous=FULL",
+                    ):
+                        cursor = self.__connection.execute(
+                            statement
+                        )
+
+                        cursor.close()
+
+                    self.__owner.require_connection_operation(
+                        self,
+                        self.__token,
+                        authority=self.__authority,
+                    )
+
+                    self.__state = "OPEN"
+
+                except BaseException:
+                    self._cleanup()
+                    raise
 
     def close(self):
 

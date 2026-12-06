@@ -10,7 +10,10 @@ import stat
 from pathlib import Path
 from functools import wraps
 from contextlib import contextmanager
-from integrated_operation_lifecycle_v1 import LifecycleBusy
+from integrated_operation_lifecycle_v1 import (
+    LifecycleBusy,
+    OperationKind,
+)
 from threading import RLock
 
 from integrated_fork_isolation_v1 import (
@@ -39,6 +42,10 @@ def _serialized(method):
             return method(self, *args, **kwargs)
 
     return guarded
+
+
+class NestedConnectionCleanupBusy(LifecycleBusy):
+    """Cleanup rejected before resource mutation."""
 
 
 class DatabaseOwnership:
@@ -110,6 +117,9 @@ class DatabaseOwnership:
         self._database_fd = None
         self._mutex = RLock()
         self.__cleanup_in_progress = False
+        self.__cleanup_resource = None
+        self.__retained_connections = {}
+        self.__connection_tokens = {}
 
         register_owner(self)
 
@@ -148,6 +158,14 @@ class DatabaseOwnership:
         if self._state == "CLEANUP_FAILED":
             raise OwnershipCleanupFailed(
                 "Inherited database cleanup is uncertain"
+            )
+
+        if (
+            self.__retained_connections
+            or self.__connection_tokens
+        ):
+            raise OwnershipCleanupFailed(
+                "Inherited managed resources are unsupported"
             )
 
         fd = self._database_fd
@@ -430,6 +448,209 @@ class DatabaseOwnership:
         with self._mutex:
             return self._owner.active_count
 
+    @property
+    def retained_connection_count(self):
+        """Read-only retained resource count."""
+
+        self._require_process()
+
+        with self._mutex:
+            return len(self.__retained_connections)
+
+    def _require_managed_resource(self, resource):
+        """Verify exact resource type and owner binding."""
+
+        # Local import avoids module initialization cycle.
+        from integrated_managed_connection_v1 import (
+            ManagedConnection,
+        )
+
+        if type(resource) is not ManagedConnection:
+            raise OwnershipInvalid(
+                "Exact managed connection required"
+            )
+
+        ManagedConnection._require_resource_binding(
+            resource,
+            self,
+            self.__authority,
+        )
+
+    @_serialized
+    def retain_connection(self, resource):
+        """Retain an exact managed resource before acquisition."""
+
+        if self.__authority is None:
+            raise OwnershipInvalid(
+                "Managed retention authority required"
+            )
+
+        self.require_held(
+            authority=self.__authority
+        )
+
+        self._require_managed_resource(resource)
+
+        resource._require_retention_admission()
+
+        key = id(resource)
+
+        if key in self.__retained_connections:
+            raise OwnershipInvalid(
+                "Managed resource already retained"
+            )
+
+        self.__retained_connections[key] = resource
+
+    @_serialized
+    def release_connection_retention(self, resource):
+        """Release exact resource inside verified cleanup."""
+
+        if self.__authority is None:
+            raise OwnershipInvalid(
+                "Managed retention authority required"
+            )
+
+        if not self.__cleanup_in_progress:
+            raise OwnershipInvalid(
+                "Managed cleanup boundary required"
+            )
+
+        self._require_managed_resource(resource)
+
+        key = id(resource)
+
+        if (
+            key not in self.__retained_connections
+            or self.__retained_connections[key] is not resource
+        ):
+            raise OwnershipInvalid(
+                "Managed resource identity mismatch"
+            )
+
+        if self.__cleanup_resource is not resource:
+            raise OwnershipInvalid(
+                "Cleanup resource binding mismatch"
+            )
+
+        if key in self.__connection_tokens:
+            raise OwnershipInvalid(
+                "Managed connection token remains bound"
+            )
+
+        resource._require_retention_release()
+
+        del self.__retained_connections[key]
+
+    def _require_retained_resource(self, resource):
+        self._require_managed_resource(resource)
+
+        key = id(resource)
+
+        if self.__retained_connections.get(key) is not resource:
+            raise OwnershipInvalid(
+                "Managed resource is not retained"
+            )
+
+        return key
+
+    def _require_connection_token(self, resource, token):
+        key = self._require_retained_resource(resource)
+
+        if (
+            key not in self.__connection_tokens
+            or self.__connection_tokens[key] is not token
+        ):
+            raise OwnershipInvalid(
+                "Connection token binding mismatch"
+            )
+
+        return key
+
+    def _reject_bound_token(self, token):
+        if any(
+            current is token
+            for current in self.__connection_tokens.values()
+        ):
+            raise OwnershipInvalid(
+                "Resource-bound token requires managed API"
+            )
+
+    @_serialized
+    def begin_connection_operation(self, resource):
+        """Create a token bound to an exact retained resource."""
+        from integrated_managed_connection_v1 import (
+            ManagedConnection,
+        )
+
+        self.require_held(authority=self.__authority)
+
+        key = self._require_retained_resource(resource)
+
+        if key in self.__connection_tokens:
+            raise OwnershipInvalid(
+                "Managed connection token already bound"
+            )
+
+        ManagedConnection._require_token_admission(resource)
+
+        token = self._owner.begin_operation(
+            OperationKind.CONNECTION,
+            authority=self.__owner_authority,
+        )
+
+        self.__connection_tokens[key] = token
+
+        return token
+
+    @_serialized
+    def require_connection_operation(self, resource, token):
+        """Verify exact managed resource and active token."""
+        from integrated_managed_connection_v1 import (
+            ManagedConnection,
+        )
+
+        self._require_connection_token(resource, token)
+
+        ManagedConnection._require_token_use(
+            resource, token
+        )
+
+        self.require_held(authority=self.__authority)
+
+        self._owner.require_operation(
+            token,
+            authority=self.__owner_authority,
+        )
+
+    @_serialized
+    def finish_connection_operation(self, resource, token):
+        """Retire only the exact token after resource closure."""
+        from integrated_managed_connection_v1 import (
+            ManagedConnection,
+        )
+
+        key = self._require_connection_token(resource, token)
+
+        if (
+            not self.__cleanup_in_progress
+            or self.__cleanup_resource is not resource
+        ):
+            raise OwnershipInvalid(
+                "Exact connection cleanup boundary required"
+            )
+
+        ManagedConnection._require_token_retirement(
+            resource, token
+        )
+
+        self._owner.finish_operation(
+            token,
+            authority=self.__owner_authority,
+        )
+
+        del self.__connection_tokens[key]
+
     @_serialized
     def begin_operation(self, kind):
         """Admit work under verified database ownership."""
@@ -447,6 +668,8 @@ class DatabaseOwnership:
     def require_operation(self, token):
         """Verify database identity and exact active token."""
 
+        self._reject_bound_token(token)
+
         self.require_held(
             authority=self.__authority
         )
@@ -455,8 +678,44 @@ class DatabaseOwnership:
             authority=self.__owner_authority,
         )
 
+    @_serialized
+    def mark_managed_resource_failure(
+        self, resource=None
+    ):
+        """Latch uncertain managed resource ownership."""
+
+        if self.__authority is None:
+            raise OwnershipInvalid(
+                "Managed failure authority required"
+            )
+
+        if self._state not in (
+            "HELD",
+            "INVALID",
+            "CLEANUP_FAILED",
+        ):
+            raise OwnershipInvalid(
+                "Managed failure latch is unavailable"
+            )
+
+        if resource is not None:
+            self._require_managed_resource(resource)
+            resource._require_failure_retention()
+
+        self._state = "CLEANUP_FAILED"
+
+        if resource is not None:
+            self.__retained_connections[
+                id(resource)
+            ] = resource
+
+        with self._owner._mutex:
+            self._owner._lifecycle.invalidate()
+
     @contextmanager
-    def connection_cleanup(self, *, authority=None):
+    def connection_cleanup(
+        self, *, resource=None, authority=None
+    ):
         """Serialize managed cleanup against admission and release.
 
         Cleanup remains available for other existing
@@ -477,7 +736,7 @@ class DatabaseOwnership:
                 )
 
             if self.__cleanup_in_progress:
-                raise LifecycleBusy(
+                raise NestedConnectionCleanupBusy(
                     "Connection cleanup already in progress"
                 )
 
@@ -490,7 +749,22 @@ class DatabaseOwnership:
                     "Database cleanup is unavailable"
                 )
 
+            if resource is not None:
+                self._require_managed_resource(resource)
+
+                if (
+                    self.__retained_connections.get(
+                        id(resource)
+                    ) is not resource
+                ):
+                    raise OwnershipInvalid(
+                        "Cleanup resource is not retained"
+                    )
+
+                resource._require_cleanup_admission()
+
             self.__cleanup_in_progress = True
+            self.__cleanup_resource = resource
 
             try:
                 yield
@@ -506,11 +780,14 @@ class DatabaseOwnership:
                 raise
 
             finally:
+                self.__cleanup_resource = None
                 self.__cleanup_in_progress = False
 
     @_serialized
     def finish_operation(self, token):
-        """Retire a token after verified resource cleanup."""
+        """Retire an unbound token after resource cleanup."""
+
+        self._reject_bound_token(token)
 
         self._owner.finish_operation(
             token,
@@ -532,6 +809,16 @@ class DatabaseOwnership:
         if self._state == "CLEANUP_FAILED":
             raise OwnershipCleanupFailed(
                 "Previous database cleanup is uncertain"
+            )
+
+        if self.__retained_connections:
+            raise LifecycleBusy(
+                "Managed resources remain retained"
+            )
+
+        if self.__connection_tokens:
+            raise LifecycleBusy(
+                "Managed connection tokens remain bound"
             )
 
         # Lock order: database -> process -> lifecycle.

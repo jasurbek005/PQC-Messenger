@@ -875,10 +875,13 @@ class DatabaseOwnership:
                     "Managed cleanup authority required"
                 )
 
+            if permit is None and self.__acquisition_resource is not None:
+                raise NestedConnectionCleanupBusy(
+                    "Managed acquisition in progress"
+                )
+
             with self._acquisition_step(permit):
                 if permit is None:
-                    if self.__acquisition_resource is not None:
-                        raise NestedConnectionCleanupBusy("Managed acquisition in progress")
                     self._reject_active_acquisition()
                 else:
                     phase = self.__acquisition_phase

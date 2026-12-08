@@ -1,12 +1,12 @@
 # Managed Acquisition Guard Contract v1
 
-Status: DRAFT
+Status: ACCEPTED within Linux research scope
 Stage: R2E2C-5B3B
 Scope: Linux host research model only
 Baseline: 77e1def
 G01: ACCEPTED within research scope
 G02: ACCEPTED within research scope
-G03: OPEN
+G03: ACCEPTED within research scope
 B2: NOT ACCEPTED
 CC-009: OPEN
 Android production integration: NOT AUTHORIZED
@@ -274,5 +274,6 @@ fixed number of unittest methods.
 No gate may be accepted solely because this document
 exists or because its structural checks pass.
 
-G03 remains OPEN until implementation and verification
-are complete.
+G03 is accepted within the Linux host research scope.
+See handshake_acquisition_guard_acceptance_v1.md
+for evidence, limitations and deferred security work.

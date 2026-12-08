@@ -167,6 +167,8 @@ class DatabaseOwnership:
         if (
             self.__retained_connections
             or self.__connection_tokens
+            or self.__cleanup_in_progress
+            or self.__cleanup_resource is not None
             or self.__acquisition_resource is not None
             or self.__acquisition_phase is not None
             or self.__acquisition_permit is not None

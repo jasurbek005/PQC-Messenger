@@ -356,7 +356,9 @@ class ManagedConnection:
 
                     try:
                         self.__connection = sqlite3.connect(
-                            str(self.__owner.database_path),
+                            self.__owner.database_path.as_uri()
+                            + "?mode=rw",
+                            uri=True,
                             isolation_level=None,
                             timeout=5,
                             check_same_thread=True,
@@ -383,6 +385,25 @@ class ManagedConnection:
                             )
 
                             cursor.close()
+
+                        for statement, expected in (
+                            ("PRAGMA foreign_keys", 1),
+                            ("PRAGMA synchronous", 2),
+                        ):
+                            cursor = self.__connection.execute(
+                                statement
+                            )
+
+                            try:
+                                actual = cursor.fetchone()
+                            finally:
+                                cursor.close()
+
+                            if actual != (expected,):
+                                raise ManagedConnectionError(
+                                    "SQLite configuration verification "
+                                    "failed: " + statement
+                                )
 
                         self.__owner.require_connection_operation(
                             self,

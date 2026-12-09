@@ -556,5 +556,264 @@ class AcquisitionPermitTests(unittest.TestCase):
         print("PERMIT IDENTITY CONSISTENCY: PASS")
 
 
+class AcquisitionRuntimeForkTests(unittest.TestCase):
+
+    def run_phase(self, phase):
+        import os
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        import integrated_fork_isolation_v1 as isolation
+        import integrated_managed_connection_v1 as managed
+
+        from test_integrated_managed_fork_v1 import (
+            fork_child,
+            verify_exclusion,
+        )
+
+        def private(obj, name):
+            return getattr(
+                obj,
+                "_" + type(obj).__name__ + "__" + name,
+            )
+
+        def fd_snapshot():
+            result = {}
+            for entry in Path("/proc/self/fd").iterdir():
+                try:
+                    result[entry.name] = os.readlink(entry)
+                except FileNotFoundError:
+                    continue
+            return result
+
+        def registry_snapshot():
+            return (
+                isolation._registry_mutex,
+                set(isolation._owners),
+                set(isolation._retained_owners),
+            )
+
+        baseline_fd = fd_snapshot()
+        baseline_registry = registry_snapshot()
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            root.chmod(0o700)
+
+            database = root / "runtime-fork.db"
+            authority = object()
+
+            owner = DatabaseOwnership(
+                database,
+                authority=authority,
+            )
+
+            owner.acquire(
+                create=True,
+                authority=authority,
+            )
+
+            resource = ManagedConnection(
+                owner,
+                authority=authority,
+            )
+
+            observations = []
+
+            expected = {
+                "VALIDATING": (False, 0, 0),
+                "RETAINING": (True, 0, 0),
+                "ISSUING": (False, 0, 1),
+                "INITIALIZING": (False, 1, 1),
+                "VERIFYING": (False, 1, 1),
+                "PUBLISHING": (False, 1, 1),
+            }
+
+            def snapshot():
+                return (
+                    owner.state,
+                    resource.state,
+                    owner.active_count,
+                    owner.retained_connection_count,
+                    owner._database_fd,
+                    owner._owner._fd,
+                    private(owner, "acquisition_resource"),
+                    private(owner, "acquisition_phase"),
+                    private(owner, "acquisition_permit"),
+                    private(owner, "acquisition_step_busy"),
+                    private(resource, "connection"),
+                    private(resource, "token"),
+                    private(resource, "retained"),
+                    fd_snapshot(),
+                    registry_snapshot(),
+                )
+
+            def observe():
+                self.assertEqual(
+                    private(owner, "acquisition_phase"),
+                    phase,
+                )
+
+                self.assertIs(
+                    private(owner, "acquisition_resource"),
+                    resource,
+                )
+
+                self.assertIsNotNone(
+                    private(owner, "acquisition_permit")
+                )
+
+                self.assertEqual(owner.state, "HELD")
+                self.assertEqual(resource.state, "OPENING")
+
+                self.assertEqual(
+                    (
+                        private(owner, "acquisition_step_busy"),
+                        owner.active_count,
+                        owner.retained_connection_count,
+                    ),
+                    expected[phase],
+                )
+
+                before = snapshot()
+
+                fork_child(
+                    lambda: os._exit(94),
+                    125,
+                )
+
+                self.assertEqual(snapshot(), before)
+                observations.append(phase)
+
+            def wrap(target, name, after=False):
+                original = getattr(target, name)
+
+                def callback(*args, **kwargs):
+                    if not after:
+                        if private(owner, "acquisition_phase") == phase:
+                            observe()
+
+                    result = original(*args, **kwargs)
+
+                    if after:
+                        if private(owner, "acquisition_phase") == phase:
+                            observe()
+
+                    return result
+
+                return patch.object(
+                    target,
+                    name,
+                    new=callback,
+                )
+
+            if phase == "VALIDATING":
+                hook = wrap(
+                    owner,
+                    "_require_managed_resource",
+                )
+
+            elif phase == "RETAINING":
+                hook = wrap(
+                    resource,
+                    "_require_retention_admission",
+                )
+
+            elif phase == "ISSUING":
+                hook = wrap(
+                    owner,
+                    "begin_connection_operation",
+                )
+
+            elif phase == "INITIALIZING":
+                hook = wrap(
+                    managed.sqlite3,
+                    "connect",
+                )
+
+            else:
+                hook = wrap(
+                    owner,
+                    "require_connection_operation",
+                    after=True,
+                )
+
+            try:
+                with hook:
+                    resource.open()
+
+                self.assertEqual(observations, [phase])
+                self.assertEqual(resource.state, "OPEN")
+                self.assertEqual(owner.state, "HELD")
+
+                for name in (
+                    "acquisition_resource",
+                    "acquisition_phase",
+                    "acquisition_permit",
+                ):
+                    self.assertIsNone(private(owner, name))
+
+                self.assertFalse(
+                    private(owner, "acquisition_step_busy")
+                )
+
+                raw = private(resource, "connection")
+
+                cursor = raw.execute("SELECT 42")
+                try:
+                    self.assertEqual(cursor.fetchone(), (42,))
+                finally:
+                    cursor.close()
+
+                resource.close()
+                resource.close()
+
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    raw.execute("SELECT 42")
+
+                self.assertEqual(resource.state, "CLOSED")
+                self.assertEqual(owner.active_count, 0)
+                self.assertEqual(owner.retained_connection_count, 0)
+
+                verify_exclusion(database)
+
+            finally:
+                if resource.state == "OPEN":
+                    resource.close()
+
+                owner.close(authority=authority)
+
+            self.assertEqual(owner.state, "CLOSED")
+
+        self.assertEqual(fd_snapshot(), baseline_fd)
+        self.assertEqual(registry_snapshot(), baseline_registry)
+
+        print(
+            "RUNTIME FORK PHASE:", phase,
+            "PASS",
+            flush=True,
+        )
+
+    def test_14_runtime_fork_validating(self):
+        self.run_phase("VALIDATING")
+
+    def test_15_runtime_fork_retaining(self):
+        self.run_phase("RETAINING")
+
+    def test_16_runtime_fork_issuing(self):
+        self.run_phase("ISSUING")
+
+    def test_17_runtime_fork_initializing(self):
+        self.run_phase("INITIALIZING")
+
+    def test_18_runtime_fork_verifying(self):
+        self.run_phase("VERIFYING")
+
+    def test_19_runtime_fork_publishing(self):
+        self.run_phase("PUBLISHING")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

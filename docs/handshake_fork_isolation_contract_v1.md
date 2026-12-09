@@ -1,6 +1,6 @@
 # Fork Isolation Security Contract v1
 
-Status: DRAFT
+Status: ACCEPTED within Linux research scope
 Gate: G04
 Scope: Linux research runtime
 Baseline: 254a693a029055cb9fe26b90d24a418c4f5f89f5
@@ -95,13 +95,14 @@ Direct security retest: 2/2 PASS.
 Parent ownership corruption was not observed.
 An authority bypass was not established.
 
-Formal finding closure remains pending.
+G04-F01: corrected and runtime-verified within research scope.
+Source-mutation sensitivity remains unverified.
 
 ## 6. Verification limitations
 
 Q01:
 Exact FAILED acquisition phase runtime
-verification before guard reset is NOT CERTIFIED.
+verification before guard reset: PASS.
 
 Q02:
 Post-retention normal cleanup direct retest PASS.
@@ -112,8 +113,8 @@ Post-retention acquisition cleanup direct retest PASS.
 Individual descriptor closure inside fatal
 children is not certified.
 
-Existing failure-state regression does not
-replace exact FAILED phase runtime evidence.
+Exact FAILED phase runtime evidence is provided
+by the permanent FAILED phase regression.
 
 ## 7. Acceptance requirements
 
@@ -131,7 +132,7 @@ replace exact FAILED phase runtime evidence.
 G01: ACCEPTED within Linux research scope.
 G02: ACCEPTED within Linux research scope.
 G03: ACCEPTED within Linux research scope.
-G04: OPEN.
+G04: ACCEPTED within Linux research scope.
 G05: OPEN.
 G06: OPEN.
 
@@ -141,4 +142,7 @@ CC-009: OPEN.
 Android production integration: NOT AUTHORIZED.
 Automatic orphan recovery: NOT AUTHORIZED.
 
-This draft does not authorize production use.
+This acceptance does not authorize production use.
+
+Acceptance record:
+handshake_fork_isolation_acceptance_v1.md

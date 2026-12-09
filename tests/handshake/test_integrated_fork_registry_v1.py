@@ -36,6 +36,8 @@ class ForkRegistryTests(unittest.TestCase):
                 )
 
                 self.assertIn(owner, weak_before)
+                self.assertIn(owner, strong_before)
+                self.assertTrue(strong_before)
 
                 def child():
 

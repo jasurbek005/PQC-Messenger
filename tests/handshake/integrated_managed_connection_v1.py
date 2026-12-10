@@ -13,7 +13,7 @@ import os
 import sqlite3
 import threading
 
-from integrated_trust_sql_v1 import ENROLL_PEER, TRUST_SNAPSHOT
+from integrated_trust_sql_v1 import ENROLL_PEER, TRUST_SNAPSHOT, TrustOperation, update_trust
 
 from integrated_database_ownership_v1 import (
     DatabaseOwnership,
@@ -43,11 +43,17 @@ class ManagedWriteTransaction:
 
     def enroll_peer(self, peer):
         """Return whether this transaction inserted the peer; commit makes it durable."""
-        return self.__connection._peer_operation(self, peer, snapshot=False)
+        return self.__connection._peer_operation(self, peer, operation=TrustOperation.ENROLL)
 
     def trust_snapshot(self, peer):
         """Return (revision, trusted, exhausted) or None in this transaction."""
-        return self.__connection._peer_operation(self, peer, snapshot=True)
+        return self.__connection._peer_operation(self, peer, operation=TrustOperation.SNAPSHOT)
+
+    def revoke_peer(self, peer):
+        return self.__connection._peer_operation(self, peer, operation=TrustOperation.REVOKE)
+
+    def retrust_peer(self, peer):
+        return self.__connection._peer_operation(self, peer, operation=TrustOperation.RETRUST)
 
     def commit(self):
         self.__connection._finish_write(self, commit=True)
@@ -239,12 +245,12 @@ class ManagedConnection:
             )
             return transaction
 
-    def _peer_operation(self, transaction, peer, *, snapshot):
+    def _peer_operation(self, transaction, peer, *, operation):
         self._require_context()
         with self.__mutex:
             return self.__owner._peer_operation(
                 self, self.__token, transaction, peer,
-                snapshot=snapshot, authority=self.__authority
+                operation=operation, authority=self.__authority
             )
 
     def _enroll_peer_sql(self, peer):
@@ -287,6 +293,13 @@ class ManagedConnection:
         ):
             raise ManagedConnectionError("Invalid stored trust record")
         return revision, trusted, exhausted
+
+    def _update_trust_sql(self, peer, *, restore):
+        row = self._trust_snapshot_sql(peer)
+        result = update_trust(self.__connection, peer, row, restore=restore, max_revision=2**63 - 1)
+        if not self.__connection.in_transaction:
+            raise ManagedConnectionError("SQLite transaction ended during trust update")
+        return result
 
     def _finish_write(self, transaction, *, commit):
         self._require_context()

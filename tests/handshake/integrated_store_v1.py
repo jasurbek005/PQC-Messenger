@@ -9,7 +9,7 @@ import sqlite3
 
 from contextlib import contextmanager
 
-from integrated_trust_sql_v1 import ENROLL_PEER, TRUST_SNAPSHOT
+from integrated_trust_sql_v1 import ENROLL_PEER, TRUST_SNAPSHOT, update_trust
 from integrated_v1 import (
     ContextIdentity,
     Role,
@@ -154,79 +154,20 @@ class DurableStore:
             db.close()
 
     def revoke(self, peer):
-        require_bytes(peer, 1984, "peer")
-
-        with self.writer() as db:
-            row = db.execute(
-                TRUST_SNAPSHOT,
-                (peer,)
-            ).fetchone()
-
-            if row is None:
-                return False
-
-            revision, trusted, exhausted = row
-
-            if exhausted:
-                return False
-
-            if revision == MAX_REVISION:
-                db.execute(
-                    """UPDATE trust
-                       SET trusted=0,exhausted=1
-                       WHERE peer=?""",
-                    (peer,)
-                )
-
-                return True
-
-            if not trusted:
-                return False
-
-            db.execute(
-                """UPDATE trust
-                   SET revision=?,trusted=0
-                   WHERE peer=?""",
-                (revision + 1, peer)
-            )
-
-            return True
+        return self._update_trust(peer, restore=False)
 
     def retrust(self, peer):
+        return self._update_trust(peer, restore=True)
+
+    def _update_trust(self, peer, *, restore):
         require_bytes(peer, 1984, "peer")
-
         with self.writer() as db:
-            row = db.execute(
-                TRUST_SNAPSHOT,
-                (peer,)
-            ).fetchone()
-
-            if row is None:
-                return False
-
-            revision, trusted, exhausted = row
-
-            if trusted or exhausted:
-                return False
-
-            if revision == MAX_REVISION:
-                db.execute(
-                    """UPDATE trust
-                       SET trusted=0,exhausted=1
-                       WHERE peer=?""",
-                    (peer,)
-                )
-
-                return False
-
-            db.execute(
-                """UPDATE trust
-                   SET revision=?,trusted=1
-                   WHERE peer=?""",
-                (revision + 1, peer)
-            )
-
-            return True
+            cursor = db.execute(TRUST_SNAPSHOT, (peer,))
+            try:
+                row = cursor.fetchone()
+            finally:
+                cursor.close()
+            return update_trust(db, peer, row, restore=restore, max_revision=MAX_REVISION)
 
     def reserve(self, context, revision):
         if type(context) is not ContextIdentity:

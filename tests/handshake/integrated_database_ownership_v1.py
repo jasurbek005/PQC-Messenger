@@ -9,6 +9,7 @@ import os
 import stat
 from pathlib import Path
 from weakref import WeakSet
+from integrated_trust_sql_v1 import TrustOperation
 from functools import wraps
 from contextlib import contextmanager
 from integrated_operation_lifecycle_v1 import (
@@ -825,9 +826,9 @@ class DatabaseOwnership:
         return key
 
     @_serialized
-    def _peer_operation(self, connection, token, transaction, peer, *, snapshot):
+    def _peer_operation(self, connection, token, transaction, peer, *, operation):
         key = self._require_write_binding(connection, token, transaction, draining=False)
-        if type(snapshot) is not bool:
+        if type(operation) is not TrustOperation:
             raise ValueError("Invalid trust operation")
         if type(peer) is not bytes or len(peer) != 1984:
             raise ValueError("Peer identity must be exactly 1984 bytes")
@@ -837,9 +838,11 @@ class DatabaseOwnership:
             self._owner.require_operation(
                 self.__transaction_tokens[key], authority=self.__owner_authority
             )
-            if snapshot:
+            if operation is TrustOperation.SNAPSHOT:
                 return connection._trust_snapshot_sql(peer)
-            return connection._enroll_peer_sql(peer)
+            if operation is TrustOperation.ENROLL:
+                return connection._enroll_peer_sql(peer)
+            return connection._update_trust_sql(peer, restore=operation is TrustOperation.RETRUST)
         except BaseException:
             self._invalidate_transaction(key)
             raise

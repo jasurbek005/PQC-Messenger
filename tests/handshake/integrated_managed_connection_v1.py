@@ -13,7 +13,7 @@ import os
 import sqlite3
 import threading
 
-from integrated_trust_sql_v1 import ENROLL_PEER
+from integrated_trust_sql_v1 import ENROLL_PEER, TRUST_SNAPSHOT
 
 from integrated_database_ownership_v1 import (
     DatabaseOwnership,
@@ -43,7 +43,11 @@ class ManagedWriteTransaction:
 
     def enroll_peer(self, peer):
         """Return whether this transaction inserted the peer; commit makes it durable."""
-        return self.__connection._enroll_peer(self, peer)
+        return self.__connection._peer_operation(self, peer, snapshot=False)
+
+    def trust_snapshot(self, peer):
+        """Return (revision, trusted, exhausted) or None in this transaction."""
+        return self.__connection._peer_operation(self, peer, snapshot=True)
 
     def commit(self):
         self.__connection._finish_write(self, commit=True)
@@ -235,11 +239,12 @@ class ManagedConnection:
             )
             return transaction
 
-    def _enroll_peer(self, transaction, peer):
+    def _peer_operation(self, transaction, peer, *, snapshot):
         self._require_context()
         with self.__mutex:
-            return self.__owner._enroll_peer(
-                self, self.__token, transaction, peer, authority=self.__authority
+            return self.__owner._peer_operation(
+                self, self.__token, transaction, peer,
+                snapshot=snapshot, authority=self.__authority
             )
 
     def _enroll_peer_sql(self, peer):
@@ -255,6 +260,33 @@ class ManagedConnection:
         if changed not in (0, 1) or not raw.in_transaction:
             raise ManagedConnectionError("Unexpected peer enrollment outcome")
         return changed == 1
+
+    def _trust_snapshot_sql(self, peer):
+        raw = self.__connection
+        if not raw.in_transaction:
+            raise ManagedConnectionError("SQLite write transaction unexpectedly absent")
+        cursor = raw.cursor()
+        try:
+            cursor.execute(TRUST_SNAPSHOT, (peer,))
+            row = cursor.fetchone()
+            if row is not None and cursor.fetchone() is not None:
+                raise ManagedConnectionError("Duplicate trust records")
+        finally:
+            cursor.close()
+        if not raw.in_transaction:
+            raise ManagedConnectionError("SQLite transaction ended during trust lookup")
+        if row is None:
+            return None
+        revision, trusted, exhausted = row
+        if (
+            any(type(value) is not int for value in row)
+            or not 1 <= revision <= 2**63 - 1
+            or trusted not in (0, 1)
+            or exhausted not in (0, 1)
+            or (trusted and exhausted)
+        ):
+            raise ManagedConnectionError("Invalid stored trust record")
+        return revision, trusted, exhausted
 
     def _finish_write(self, transaction, *, commit):
         self._require_context()

@@ -825,8 +825,10 @@ class DatabaseOwnership:
         return key
 
     @_serialized
-    def _enroll_peer(self, connection, token, transaction, peer):
+    def _peer_operation(self, connection, token, transaction, peer, *, snapshot):
         key = self._require_write_binding(connection, token, transaction, draining=False)
+        if type(snapshot) is not bool:
+            raise ValueError("Invalid trust operation")
         if type(peer) is not bytes or len(peer) != 1984:
             raise ValueError("Peer identity must be exactly 1984 bytes")
 
@@ -835,6 +837,8 @@ class DatabaseOwnership:
             self._owner.require_operation(
                 self.__transaction_tokens[key], authority=self.__owner_authority
             )
+            if snapshot:
+                return connection._trust_snapshot_sql(peer)
             return connection._enroll_peer_sql(peer)
         except BaseException:
             self._invalidate_transaction(key)

@@ -9,7 +9,7 @@ import sqlite3
 
 from contextlib import contextmanager
 
-from integrated_trust_sql_v1 import ENROLL_PEER
+from integrated_trust_sql_v1 import ENROLL_PEER, TRUST_SNAPSHOT
 from integrated_v1 import (
     ContextIdentity,
     Role,
@@ -146,8 +146,7 @@ class DurableStore:
 
         try:
             return db.execute(
-                """SELECT revision,trusted,exhausted
-                   FROM trust WHERE peer=?""",
+                TRUST_SNAPSHOT,
                 (peer,)
             ).fetchone()
 
@@ -159,8 +158,7 @@ class DurableStore:
 
         with self.writer() as db:
             row = db.execute(
-                """SELECT revision,trusted,exhausted
-                   FROM trust WHERE peer=?""",
+                TRUST_SNAPSHOT,
                 (peer,)
             ).fetchone()
 
@@ -199,8 +197,7 @@ class DurableStore:
 
         with self.writer() as db:
             row = db.execute(
-                """SELECT revision,trusted,exhausted
-                   FROM trust WHERE peer=?""",
+                TRUST_SNAPSHOT,
                 (peer,)
             ).fetchone()
 
@@ -239,8 +236,7 @@ class DurableStore:
 
         with self.writer() as db:
             trust = db.execute(
-                """SELECT revision,trusted,exhausted
-                   FROM trust WHERE peer=?""",
+                TRUST_SNAPSHOT,
                 (context.peer_identity,)
             ).fetchone()
 

@@ -119,6 +119,7 @@ class DatabaseOwnership:
         self.__cleanup_in_progress = False
         self.__cleanup_resource = None
         self.__retained_connections = {}
+        self.__transaction_reservations = {}
         self.__connection_tokens = {}
         self.__acquisition_resource = None
         self.__acquisition_phase = None
@@ -684,6 +685,34 @@ class DatabaseOwnership:
 
         return key
 
+    @_serialized
+    def _reserve_transaction(self, connection, token):
+        """Reserve one pre-SQL transaction slot on a retained connection."""
+        self.require_connection_operation(
+            connection, token, authority=self.__authority
+        )
+        key = id(connection)
+        if key in self.__transaction_reservations:
+            raise LifecycleBusy("Connection already has a transaction reservation")
+
+        reservation = object()
+        self.__transaction_reservations[key] = reservation
+        return reservation
+
+    @_serialized
+    def _cancel_transaction_reservation(self, connection, token, reservation):
+        """Cancel an exact reservation before token issuance or SQL."""
+        self.require_connection_operation(
+            connection, token, authority=self.__authority
+        )
+        key = id(connection)
+        if (
+            key not in self.__transaction_reservations
+            or self.__transaction_reservations[key] is not reservation
+        ):
+            raise OwnershipInvalid("Transaction reservation mismatch")
+        del self.__transaction_reservations[key]
+
     def _reject_bound_token(self, token):
         if any(
             current is token
@@ -915,6 +944,11 @@ class DatabaseOwnership:
                     ):
                         raise OwnershipInvalid(
                             "Cleanup resource is not retained"
+                        )
+
+                    if id(resource) in self.__transaction_reservations:
+                        raise NestedConnectionCleanupBusy(
+                            "Connection has a transaction reservation"
                         )
 
                     resource._require_cleanup_admission()

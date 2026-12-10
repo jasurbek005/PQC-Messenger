@@ -206,6 +206,22 @@ class ManagedConnection:
         with self.__mutex:
             self._require_open()
 
+    def _reserve_transaction(self):
+        self._require_context()
+        with self.__mutex:
+            if self.__state != "OPEN":
+                raise ManagedConnectionError("Connection is not open")
+            return self.__owner._reserve_transaction(
+                self, self.__token, authority=self.__authority
+            )
+
+    def _cancel_transaction_reservation(self, reservation):
+        self._require_context()
+        with self.__mutex:
+            self.__owner._cancel_transaction_reservation(
+                self, self.__token, reservation, authority=self.__authority
+            )
+
     def _retire_token(self):
 
         if self.__token is None:

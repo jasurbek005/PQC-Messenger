@@ -33,6 +33,16 @@ class ManagedConnectionCleanupFailed(
     pass
 
 
+class ManagedWriteTransaction:
+    """A connection-bound write transaction with explicit rollback."""
+
+    def __init__(self, connection):
+        self.__connection = connection
+
+    def rollback(self):
+        self.__connection._rollback_write(self)
+
+
 class ManagedConnection:
 
     def __init__(self, owner, *, authority):
@@ -205,6 +215,51 @@ class ManagedConnection:
 
         with self.__mutex:
             self._require_open()
+
+    def begin_write(self):
+        self._require_context()
+        with self.__mutex:
+            self._require_open()
+            transaction = ManagedWriteTransaction(self)
+            self.__owner._begin_write(
+                self, self.__token, transaction, authority=self.__authority
+            )
+            return transaction
+
+    def _rollback_write(self, transaction):
+        self._require_context()
+        with self.__mutex:
+            self.__owner._rollback_write(
+                self, self.__token, transaction, authority=self.__authority
+            )
+
+    def _begin_immediate(self):
+        raw = self.__connection
+        if raw.in_transaction:
+            raise ManagedConnectionError("SQLite transaction already active")
+        cursor = raw.cursor()
+        try:
+            try:
+                cursor.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as exc:
+                code = getattr(exc, "sqlite_errorcode", 0)
+                if code & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and not raw.in_transaction:
+                    return exc
+                raise
+        finally:
+            cursor.close()
+        if not raw.in_transaction:
+            raise ManagedConnectionError("SQLite write transaction did not begin")
+        return None
+
+    def _rollback_sql(self):
+        raw = self.__connection
+        if not raw.in_transaction:
+            raise ManagedConnectionError("SQLite transaction unexpectedly absent")
+        cursor = raw.execute("ROLLBACK")
+        cursor.close()
+        if raw.in_transaction:
+            raise ManagedConnectionError("SQLite rollback did not complete")
 
     def _reserve_transaction(self):
         self._require_context()

@@ -123,6 +123,7 @@ class DatabaseOwnership:
         self.__retained_connections = {}
         self.__transaction_reservations = {}
         self.__transaction_tokens = {}
+        self.__write_transactions = {}
         self.__transaction_transition = False
         self.__uncertain_transactions = set()
         # A lower issuer can create a token and raise before returning it.
@@ -744,6 +745,8 @@ class DatabaseOwnership:
             raise OwnershipInvalid("Transaction reservation mismatch")
         if key in self.__uncertain_transactions:
             raise OwnershipInvalid("Transaction token outcome is uncertain")
+        if key in self.__write_transactions:
+            raise LifecycleBusy("Write transaction has entered its SQL phase")
         already_issued = key in self.__transaction_tokens
         if (issue and already_issued) or (not issue and not already_issued):
             raise OwnershipInvalid("Unexpected transaction token state")
@@ -761,10 +764,75 @@ class DatabaseOwnership:
                 del self.__transaction_tokens[key]
                 del self.__transaction_reservations[key]
         except BaseException:
-            self.__uncertain_transactions.add(key)
-            self._state = "CLEANUP_FAILED"
-            with self._owner._mutex:
-                self._owner._lifecycle.invalidate()
+            self._invalidate_transaction(key)
+            raise
+        finally:
+            self.__transaction_transition = False
+
+    def _invalidate_transaction(self, key):
+        self.__uncertain_transactions.add(key)
+        self._state = "CLEANUP_FAILED"
+        with self._owner._mutex:
+            self._owner._lifecycle.invalidate()
+
+    def _finish_write_binding(self, key):
+        self._owner.finish_operation(
+            self.__transaction_tokens[key], authority=self.__owner_authority
+        )
+        del self.__transaction_tokens[key]
+        del self.__write_transactions[key]
+        del self.__transaction_reservations[key]
+
+    @_serialized
+    def _begin_write(self, connection, token, transaction):
+        reservation = self._reserve_transaction(
+            connection, token, authority=self.__authority
+        )
+        try:
+            self._change_pre_sql_token(
+                connection, token, reservation, issue=True, authority=self.__authority
+            )
+        except BaseException:
+            key = id(connection)
+            if key not in self.__uncertain_transactions and key not in self.__transaction_tokens:
+                del self.__transaction_reservations[key]
+            raise
+
+        key = id(connection)
+        self.__transaction_transition = True
+        try:
+            self.__write_transactions[key] = transaction
+            self._owner.require_operation(
+                self.__transaction_tokens[key], authority=self.__owner_authority
+            )
+            busy = connection._begin_immediate()
+            if busy is not None:
+                self._finish_write_binding(key)
+        except BaseException:
+            self._invalidate_transaction(key)
+            raise
+        finally:
+            self.__transaction_transition = False
+        if busy is not None:
+            raise busy
+
+    @_serialized
+    def _rollback_write(self, connection, token, transaction):
+        key = self._require_transaction_parent(connection, token, draining=True)
+        if key in self.__uncertain_transactions:
+            raise OwnershipInvalid("Write transaction outcome is uncertain")
+        if key not in self.__write_transactions or self.__write_transactions[key] is not transaction:
+            raise OwnershipInvalid("Write transaction binding mismatch")
+        self.__transaction_transition = True
+        try:
+            if self._state == "HELD":
+                self._owner.require_operation(
+                    self.__transaction_tokens[key], authority=self.__owner_authority
+                )
+            connection._rollback_sql()
+            self._finish_write_binding(key)
+        except BaseException:
+            self._invalidate_transaction(key)
             raise
         finally:
             self.__transaction_transition = False

@@ -215,6 +215,20 @@ class ManagedConnection:
                 self, self.__token, authority=self.__authority
             )
 
+    def _issue_transaction_token(self, reservation):
+        self._require_context()
+        with self.__mutex:
+            self.__owner._change_pre_sql_token(
+                self, self.__token, reservation, issue=True, authority=self.__authority
+            )
+
+    def _retire_pre_sql_transaction(self, reservation):
+        self._require_context()
+        with self.__mutex:
+            self.__owner._change_pre_sql_token(
+                self, self.__token, reservation, issue=False, authority=self.__authority
+            )
+
     def _cancel_transaction_reservation(self, reservation):
         self._require_context()
         with self.__mutex:

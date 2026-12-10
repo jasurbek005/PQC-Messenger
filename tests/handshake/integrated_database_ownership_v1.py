@@ -8,11 +8,13 @@ Not an orphan recovery authorization mechanism.
 import os
 import stat
 from pathlib import Path
+from weakref import WeakSet
 from functools import wraps
 from contextlib import contextmanager
 from integrated_operation_lifecycle_v1 import (
     LifecycleBusy,
     OperationKind,
+    OperationToken,
 )
 from threading import RLock
 
@@ -120,6 +122,12 @@ class DatabaseOwnership:
         self.__cleanup_resource = None
         self.__retained_connections = {}
         self.__transaction_reservations = {}
+        self.__transaction_tokens = {}
+        self.__transaction_transition = False
+        self.__uncertain_transactions = set()
+        # A lower issuer can create a token and raise before returning it.
+        # Only tokens actually returned by the generic API belong to that API.
+        self.__generic_transactions = WeakSet()
         self.__connection_tokens = {}
         self.__acquisition_resource = None
         self.__acquisition_phase = None
@@ -476,7 +484,8 @@ class DatabaseOwnership:
         self._require_process()
 
         if (
-            self.__acquisition_resource is not None
+            self.__transaction_transition
+            or self.__acquisition_resource is not None
             or self.__acquisition_phase is not None
             or self.__acquisition_permit is not None
         ):
@@ -702,18 +711,76 @@ class DatabaseOwnership:
     @_serialized
     def _cancel_transaction_reservation(self, connection, token, reservation):
         """Cancel an exact reservation before token issuance or SQL."""
-        self.require_connection_operation(
-            connection, token, authority=self.__authority
-        )
-        key = id(connection)
+        key = self._require_transaction_parent(connection, token, draining=True)
+        if key in self.__uncertain_transactions:
+            raise OwnershipInvalid("Transaction token outcome is uncertain")
         if (
             key not in self.__transaction_reservations
             or self.__transaction_reservations[key] is not reservation
         ):
             raise OwnershipInvalid("Transaction reservation mismatch")
+        if key in self.__transaction_tokens:
+            raise LifecycleBusy("Transaction token already issued")
         del self.__transaction_reservations[key]
 
+    def _require_transaction_parent(self, connection, token, *, draining):
+        self._reject_active_acquisition()
+        if draining and self._state == "CLEANUP_FAILED":
+            if self.__cleanup_in_progress:
+                raise LifecycleBusy("Connection cleanup in progress")
+            return self._require_connection_token(connection, token)
+        self.require_connection_operation(
+            connection, token, authority=self.__authority
+        )
+        return id(connection)
+
+    @_serialized
+    def _change_pre_sql_token(self, connection, token, reservation, *, issue):
+        """Lease or retire a transaction token before the first SQLite effect."""
+        key = self._require_transaction_parent(connection, token, draining=not issue)
+        if key not in self.__transaction_reservations or (
+            self.__transaction_reservations[key] is not reservation
+        ):
+            raise OwnershipInvalid("Transaction reservation mismatch")
+        if key in self.__uncertain_transactions:
+            raise OwnershipInvalid("Transaction token outcome is uncertain")
+        already_issued = key in self.__transaction_tokens
+        if (issue and already_issued) or (not issue and not already_issued):
+            raise OwnershipInvalid("Unexpected transaction token state")
+        self.__transaction_transition = True
+        try:
+            if issue:
+                issued = self._owner.begin_operation(
+                    OperationKind.TRANSACTION, authority=self.__owner_authority
+                )
+                self.__transaction_tokens[key] = issued
+            else:
+                self._owner.finish_operation(
+                    self.__transaction_tokens[key], authority=self.__owner_authority
+                )
+                del self.__transaction_tokens[key]
+                del self.__transaction_reservations[key]
+        except BaseException:
+            self.__uncertain_transactions.add(key)
+            self._state = "CLEANUP_FAILED"
+            with self._owner._mutex:
+                self._owner._lifecycle.invalidate()
+            raise
+        finally:
+            self.__transaction_transition = False
+
     def _reject_bound_token(self, token):
+        if (
+            type(token) is OperationToken
+            and token.kind is OperationKind.TRANSACTION
+            and (
+                self.__transaction_transition
+                or self.__uncertain_transactions
+                or any(bound is token for bound in self.__transaction_tokens.values())
+            )
+            and token not in self.__generic_transactions
+        ):
+            raise OwnershipInvalid("Transaction token requires managed API")
         if any(
             current is token
             for current in self.__connection_tokens.values()
@@ -819,10 +886,14 @@ class DatabaseOwnership:
             authority=self.__authority
         )
 
-        return self._owner.begin_operation(
+        token = self._owner.begin_operation(
             kind,
             authority=self.__owner_authority,
         )
+
+        if kind is OperationKind.TRANSACTION:
+            self.__generic_transactions.add(token)
+        return token
 
     @_serialized
     def require_operation(self, token):
@@ -906,6 +977,8 @@ class DatabaseOwnership:
                     "Managed cleanup authority required"
                 )
 
+            if self.__transaction_transition:
+                raise NestedConnectionCleanupBusy("Transaction token transition in progress")
             if permit is None and self.__acquisition_resource is not None:
                 raise NestedConnectionCleanupBusy(
                     "Managed acquisition in progress"

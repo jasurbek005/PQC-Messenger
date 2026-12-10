@@ -817,8 +817,8 @@ class DatabaseOwnership:
             raise busy
 
     @_serialized
-    def _rollback_write(self, connection, token, transaction):
-        key = self._require_transaction_parent(connection, token, draining=True)
+    def _finish_write(self, connection, token, transaction, *, commit):
+        key = self._require_transaction_parent(connection, token, draining=not commit)
         if key in self.__uncertain_transactions:
             raise OwnershipInvalid("Write transaction outcome is uncertain")
         if key not in self.__write_transactions or self.__write_transactions[key] is not transaction:
@@ -829,7 +829,10 @@ class DatabaseOwnership:
                 self._owner.require_operation(
                     self.__transaction_tokens[key], authority=self.__owner_authority
                 )
-            connection._rollback_sql()
+            if commit:
+                connection._commit_sql()
+            else:
+                connection._rollback_sql()
             self._finish_write_binding(key)
         except BaseException:
             self._invalidate_transaction(key)

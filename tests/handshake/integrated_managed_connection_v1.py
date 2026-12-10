@@ -34,13 +34,16 @@ class ManagedConnectionCleanupFailed(
 
 
 class ManagedWriteTransaction:
-    """A connection-bound write transaction with explicit rollback."""
+    """A connection-bound write transaction with explicit commit and rollback."""
 
     def __init__(self, connection):
         self.__connection = connection
 
+    def commit(self):
+        self.__connection._finish_write(self, commit=True)
+
     def rollback(self):
-        self.__connection._rollback_write(self)
+        self.__connection._finish_write(self, commit=False)
 
 
 class ManagedConnection:
@@ -226,11 +229,11 @@ class ManagedConnection:
             )
             return transaction
 
-    def _rollback_write(self, transaction):
+    def _finish_write(self, transaction, *, commit):
         self._require_context()
         with self.__mutex:
-            self.__owner._rollback_write(
-                self, self.__token, transaction, authority=self.__authority
+            self.__owner._finish_write(
+                self, self.__token, transaction, commit=commit, authority=self.__authority
             )
 
     def _begin_immediate(self):
@@ -253,13 +256,22 @@ class ManagedConnection:
         return None
 
     def _rollback_sql(self):
+        self._finish_sql(commit=False)
+
+    def _commit_sql(self):
+        self._finish_sql(commit=True)
+
+    def _finish_sql(self, *, commit):
         raw = self.__connection
         if not raw.in_transaction:
             raise ManagedConnectionError("SQLite transaction unexpectedly absent")
-        cursor = raw.execute("ROLLBACK")
-        cursor.close()
+        cursor = raw.cursor()
+        try:
+            cursor.execute("COMMIT" if commit else "ROLLBACK")
+        finally:
+            cursor.close()
         if raw.in_transaction:
-            raise ManagedConnectionError("SQLite rollback did not complete")
+            raise ManagedConnectionError("SQLite transaction did not end")
 
     def _reserve_transaction(self):
         self._require_context()

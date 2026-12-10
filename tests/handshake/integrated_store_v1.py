@@ -9,6 +9,7 @@ import sqlite3
 
 from contextlib import contextmanager
 
+from integrated_trust_sql_v1 import ENROLL_PEER
 from integrated_v1 import (
     ContextIdentity,
     Role,
@@ -132,10 +133,7 @@ class DurableStore:
 
         with self.writer() as db:
             changed = db.execute(
-                """INSERT INTO trust
-                   (peer,revision,trusted,exhausted)
-                   VALUES (?,1,1,0)
-                   ON CONFLICT(peer) DO NOTHING""",
+                ENROLL_PEER,
                 (peer,)
             ).rowcount
 

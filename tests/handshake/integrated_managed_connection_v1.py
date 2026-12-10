@@ -13,6 +13,8 @@ import os
 import sqlite3
 import threading
 
+from integrated_trust_sql_v1 import ENROLL_PEER
+
 from integrated_database_ownership_v1 import (
     DatabaseOwnership,
     NestedConnectionCleanupBusy,
@@ -38,6 +40,10 @@ class ManagedWriteTransaction:
 
     def __init__(self, connection):
         self.__connection = connection
+
+    def enroll_peer(self, peer):
+        """Return whether this transaction inserted the peer; commit makes it durable."""
+        return self.__connection._enroll_peer(self, peer)
 
     def commit(self):
         self.__connection._finish_write(self, commit=True)
@@ -228,6 +234,27 @@ class ManagedConnection:
                 self, self.__token, transaction, authority=self.__authority
             )
             return transaction
+
+    def _enroll_peer(self, transaction, peer):
+        self._require_context()
+        with self.__mutex:
+            return self.__owner._enroll_peer(
+                self, self.__token, transaction, peer, authority=self.__authority
+            )
+
+    def _enroll_peer_sql(self, peer):
+        raw = self.__connection
+        if not raw.in_transaction:
+            raise ManagedConnectionError("SQLite write transaction unexpectedly absent")
+        cursor = raw.cursor()
+        try:
+            cursor.execute(ENROLL_PEER, (peer,))
+            changed = cursor.rowcount
+        finally:
+            cursor.close()
+        if changed not in (0, 1) or not raw.in_transaction:
+            raise ManagedConnectionError("Unexpected peer enrollment outcome")
+        return changed == 1
 
     def _finish_write(self, transaction, *, commit):
         self._require_context()

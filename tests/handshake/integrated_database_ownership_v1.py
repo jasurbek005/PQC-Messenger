@@ -816,13 +816,35 @@ class DatabaseOwnership:
         if busy is not None:
             raise busy
 
-    @_serialized
-    def _finish_write(self, connection, token, transaction, *, commit):
-        key = self._require_transaction_parent(connection, token, draining=not commit)
+    def _require_write_binding(self, connection, token, transaction, *, draining):
+        key = self._require_transaction_parent(connection, token, draining=draining)
         if key in self.__uncertain_transactions:
             raise OwnershipInvalid("Write transaction outcome is uncertain")
         if key not in self.__write_transactions or self.__write_transactions[key] is not transaction:
             raise OwnershipInvalid("Write transaction binding mismatch")
+        return key
+
+    @_serialized
+    def _enroll_peer(self, connection, token, transaction, peer):
+        key = self._require_write_binding(connection, token, transaction, draining=False)
+        if type(peer) is not bytes or len(peer) != 1984:
+            raise ValueError("Peer identity must be exactly 1984 bytes")
+
+        self.__transaction_transition = True
+        try:
+            self._owner.require_operation(
+                self.__transaction_tokens[key], authority=self.__owner_authority
+            )
+            return connection._enroll_peer_sql(peer)
+        except BaseException:
+            self._invalidate_transaction(key)
+            raise
+        finally:
+            self.__transaction_transition = False
+
+    @_serialized
+    def _finish_write(self, connection, token, transaction, *, commit):
+        key = self._require_write_binding(connection, token, transaction, draining=not commit)
         self.__transaction_transition = True
         try:
             if self._state == "HELD":

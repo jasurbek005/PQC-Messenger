@@ -56,6 +56,10 @@ class ManagedWriteTransaction:
     def retrust_peer(self, peer):
         return self.__connection._peer_operation(self, peer, operation=TrustOperation.RETRUST)
 
+    def pending_count(self):
+        """Count replay records awaiting completion in this transaction."""
+        return self.__connection._pending_count(self)
+
     def replay_state(self, context):
         """Read a replay record in this write transaction after schema verification."""
         return self.__connection._replay_state(self, context)
@@ -253,6 +257,27 @@ class ManagedConnection:
                 self, self.__token, transaction, authority=self.__authority
             )
             return transaction
+
+    def _pending_count(self, transaction):
+        self._require_context()
+        with self.__mutex:
+            self._require_open()
+            return self.__owner._pending_count(
+                self, self.__token, transaction, authority=self.__authority
+            )
+
+    def _pending_count_sql(self):
+        raw = self.__connection
+        cursor = raw.execute(
+            "SELECT COUNT(*) FROM main.replay WHERE state IN ('RESERVED','RECOVERY')"
+        )
+        try:
+            count, = cursor.fetchone()
+        finally:
+            cursor.close()
+        if type(count) is not int or count < 0 or not raw.in_transaction:
+            raise ManagedConnectionError("Invalid pending count or transaction ended")
+        return count
 
     def _replay_state(self, transaction, context):
         self._require_context()

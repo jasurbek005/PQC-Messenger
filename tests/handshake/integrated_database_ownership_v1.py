@@ -841,6 +841,11 @@ class DatabaseOwnership:
         with self._verified_schema_scope(connection, token, transaction):
             return connection._replay_state_sql(key)
 
+    @_serialized
+    def _pending_count(self, connection, token, transaction):
+        with self._verified_schema_scope(connection, token, transaction):
+            return connection._pending_count_sql()
+
     @contextmanager
     def _verified_schema_scope(self, connection, token, transaction):
         from integrated_schema_policy_v1 import SchemaVerificationError

@@ -42,6 +42,38 @@ class ReplayStateTests(unittest.TestCase):
                 observer.close()
                 owner.close(authority=authority)
 
+    def test_pending_count_counts_only_unfinished_records(self):
+        for mode in ("DELETE", "WAL"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                owner, authority, writer, observer = opened_pair(directory)
+                raw = observer._ManagedConnection__connection
+                with closing(raw.execute("PRAGMA journal_mode=" + mode)) as cursor:
+                    self.assertEqual(cursor.fetchone()[0].upper(), mode)
+                raw.executescript(SCHEMA).close()
+                txn = writer.begin_write()
+                self.assertEqual(txn.pending_count(), 0)
+                peer = b"p" * 1984
+                txn.enroll_peer(peer)
+                txn.commit()
+                states = ("RESERVED", "RESERVED", "RECOVERY", "CONSUMED", "ABORTED")
+                for n, state in enumerate(states):
+                    context = ContextIdentity(Role.INITIATOR, bytes(1984), peer, bytes([n]) * 32)
+                    raw.execute(
+                        "INSERT INTO replay VALUES (?,?,?,?,?,1,?)",
+                        (context.replay_key, int(context.role), context.local_identity,
+                         peer, context.handshake_id, state),
+                    ).close()
+                txn = writer.begin_write()
+                self.assertEqual(txn.pending_count(), 3)
+                with self.assertRaises(OwnershipInvalid):
+                    ManagedWriteTransaction(writer).pending_count()
+                txn.rollback()
+                with self.assertRaises(OwnershipInvalid):
+                    txn.pending_count()
+                writer.close()
+                observer.close()
+                owner.close(authority=authority)
+
     def test_missing_or_changed_schema_raises(self):
         context = ContextIdentity(Role.INITIATOR, bytes(1984), b"p" * 1984, bytes(32))
         variants = (
@@ -59,6 +91,9 @@ class ReplayStateTests(unittest.TestCase):
                 txn = writer.begin_write()
                 with self.assertRaises(SchemaVerificationError) as caught:
                     txn.replay_state(context)
+                self.assertEqual(caught.exception.category, category)
+                with self.assertRaises(SchemaVerificationError) as caught:
+                    txn.pending_count()
                 self.assertEqual(caught.exception.category, category)
                 txn.rollback()
                 writer.close()

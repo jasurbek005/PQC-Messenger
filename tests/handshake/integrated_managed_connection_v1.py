@@ -13,6 +13,7 @@ import os
 import sqlite3
 import threading
 
+from integrated_schema_policy_v1 import SchemaVerificationError, verify_main_schema
 from integrated_trust_sql_v1 import ENROLL_PEER, TRUST_SNAPSHOT, TrustOperation, update_trust
 
 from integrated_database_ownership_v1 import (
@@ -54,6 +55,14 @@ class ManagedWriteTransaction:
 
     def retrust_peer(self, peer):
         return self.__connection._peer_operation(self, peer, operation=TrustOperation.RETRUST)
+
+    def replay_state(self, context):
+        """Read a replay record in this write transaction after schema verification."""
+        return self.__connection._replay_state(self, context)
+
+    def verify_schema(self):
+        """Verify main schema matches the pinned reference without issuing DDL."""
+        self.__connection._verify_schema(self)
 
     def commit(self):
         self.__connection._finish_write(self, commit=True)
@@ -244,6 +253,53 @@ class ManagedConnection:
                 self, self.__token, transaction, authority=self.__authority
             )
             return transaction
+
+    def _replay_state(self, transaction, context):
+        self._require_context()
+        with self.__mutex:
+            self._require_open()
+            return self.__owner._replay_state(
+                self, self.__token, transaction, context, authority=self.__authority
+            )
+
+    def _replay_state_sql(self, key):
+        raw = self.__connection
+        cursor = raw.execute("SELECT state FROM main.replay WHERE replay_key=?", (key,))
+        try:
+            row = cursor.fetchone()
+            if row is not None and (
+                row[0] not in ("RESERVED", "RECOVERY", "CONSUMED", "ABORTED")
+                or cursor.fetchone() is not None
+            ):
+                raise ManagedConnectionError("Invalid replay state record")
+        finally:
+            cursor.close()
+        if not raw.in_transaction:
+            raise ManagedConnectionError("SQLite transaction ended during replay lookup")
+        return None if row is None else row[0]
+
+    def _verify_schema(self, transaction):
+        self._require_context()
+        with self.__mutex:
+            if self.__state == "CLEANUP_FAILED":
+                raise ManagedConnectionCleanupFailed(
+                    "Connection cleanup remains uncertain"
+                )
+            self._require_open()
+            self.__owner._verify_schema(
+                self,
+                self.__token,
+                transaction,
+                authority=self.__authority,
+            )
+
+    def _verify_schema_sql(self):
+        raw = self.__connection
+        if raw is None or not raw.in_transaction:
+            raise ManagedConnectionError("Write transaction is not active")
+        verify_main_schema(raw)
+        if not raw.in_transaction:
+            raise ManagedConnectionError("SQLite transaction ended unexpectedly")
 
     def _peer_operation(self, transaction, peer, *, operation):
         self._require_context()

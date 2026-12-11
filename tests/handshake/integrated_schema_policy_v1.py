@@ -1,0 +1,245 @@
+"""Managed SQLite schema verification policy.
+
+Linux host research only.
+Verifies main schema exact match against the pinned handshake reference schema
+without executing stored schema SQL or issuing DDL.
+"""
+
+import sqlite3
+
+
+REFERENCE_SCHEMA_STATEMENTS = (
+    """
+CREATE TABLE trust (
+    peer BLOB PRIMARY KEY
+        CHECK(length(peer)=1984),
+
+    revision INTEGER NOT NULL
+        CHECK(revision BETWEEN 1 AND 9223372036854775807),
+
+    trusted INTEGER NOT NULL
+        CHECK(trusted IN (0,1)),
+
+    exhausted INTEGER NOT NULL DEFAULT 0
+        CHECK(exhausted IN (0,1)),
+
+    CHECK(exhausted=0 OR trusted=0)
+) STRICT
+""".strip(),
+    """
+CREATE TABLE replay (
+    replay_key BLOB PRIMARY KEY
+        CHECK(length(replay_key)=32),
+
+    role INTEGER NOT NULL
+        CHECK(role IN (1,2)),
+
+    local_identity BLOB NOT NULL
+        CHECK(length(local_identity)=1984),
+
+    peer BLOB NOT NULL
+        REFERENCES trust(peer),
+
+    handshake_id BLOB NOT NULL
+        CHECK(length(handshake_id)=32),
+
+    revision INTEGER NOT NULL
+        CHECK(revision BETWEEN 1 AND 9223372036854775807),
+
+    state TEXT NOT NULL
+        CHECK(state IN (
+            'RESERVED',
+            'RECOVERY',
+            'CONSUMED',
+            'ABORTED'
+        )),
+
+    CHECK(local_identity != peer),
+
+    UNIQUE(role,local_identity,peer,handshake_id)
+) STRICT
+""".strip(),
+    """
+CREATE INDEX replay_peer_state
+ON replay(peer,state)
+""".strip(),
+)
+
+_EXPECTED_OBJECT_KEYS = frozenset(
+    {
+        ("table", "trust"),
+        ("table", "replay"),
+        ("index", "replay_peer_state"),
+    }
+)
+
+
+class SchemaVerificationError(RuntimeError):
+    """Raised when main schema does not match the pinned reference schema."""
+
+    def __init__(self, category, object_name, detail):
+        self.category = category
+        self.object_name = object_name
+        self.detail = detail
+        super().__init__(f"{category} ({object_name}): {detail}")
+
+
+def _fetch_all(connection, query, params=()):
+    cursor = connection.execute(query, params)
+    try:
+        return cursor.fetchall()
+    finally:
+        cursor.close()
+
+
+def _collect_schema_snapshot(connection):
+    rows = _fetch_all(
+        connection,
+        "SELECT type, name, tbl_name, sql "
+        "FROM main.sqlite_schema "
+        "WHERE lower(substr(name, 1, 7)) != 'sqlite_' "
+        "ORDER BY type, name",
+    )
+    objects = {}
+    for obj_type, name, tbl_name, sql in rows:
+        objects[(obj_type, name)] = (tbl_name, sql)
+
+    table_list = {
+        row[1]: row
+        for row in _fetch_all(connection, "PRAGMA main.table_list")
+        if not row[1].startswith("sqlite_")
+    }
+
+    tables = {}
+    for table_name in ("trust", "replay"):
+        if ("table", table_name) not in objects:
+            continue
+        columns = tuple(
+            _fetch_all(connection, f"PRAGMA main.table_xinfo({table_name})")
+        )
+        foreign_keys = tuple(
+            _fetch_all(connection, f"PRAGMA main.foreign_key_list({table_name})")
+        )
+        raw_indexes = _fetch_all(
+            connection, f"PRAGMA main.index_list({table_name})"
+        )
+        indexes = []
+        for idx_row in raw_indexes:
+            idx_name = idx_row[1]
+            idx_xinfo = tuple(
+                _fetch_all(connection, "SELECT * FROM pragma_index_xinfo(?, 'main') ORDER BY seqno", (idx_name,))
+            )
+            normalized_name = (
+                "<autoindex>"
+                if idx_name.startswith("sqlite_autoindex_")
+                else idx_name
+            )
+            indexes.append(
+                (
+                    normalized_name,
+                    idx_row[2],  # unique
+                    idx_row[3],  # origin
+                    idx_row[4],  # partial
+                    idx_xinfo,
+                )
+            )
+        indexes.sort()
+        tables[table_name] = {
+            "table_list": table_list.get(table_name),
+            "columns": columns,
+            "foreign_keys": foreign_keys,
+            "indexes": tuple(indexes),
+        }
+
+    return objects, tables
+
+
+def _build_reference_snapshot():
+    ref = sqlite3.connect(":memory:", isolation_level=None)
+    try:
+        _fetch_all(ref, "PRAGMA foreign_keys=ON")
+        for statement in REFERENCE_SCHEMA_STATEMENTS:
+            _fetch_all(ref, statement)
+        return _collect_schema_snapshot(ref)
+    finally:
+        ref.close()
+
+
+_REFERENCE_OBJECTS, _REFERENCE_TABLES = _build_reference_snapshot()
+
+
+def verify_main_schema(connection):
+    """Verify main schema against the pinned reference schema in an active transaction."""
+    if not connection.in_transaction:
+        raise SchemaVerificationError(
+            "TRANSACTION_REQUIRED",
+            "main",
+            "Schema verification requires an active transaction",
+        )
+
+    actual_objects, actual_tables = _collect_schema_snapshot(connection)
+
+    if not actual_objects:
+        raise SchemaVerificationError(
+            "EMPTY_SCHEMA",
+            "main",
+            "Application schema is empty",
+        )
+
+    actual_keys = frozenset(actual_objects.keys())
+    unexpected = sorted(actual_keys - _EXPECTED_OBJECT_KEYS)
+    if unexpected:
+        obj_type, obj_name = unexpected[0]
+        raise SchemaVerificationError(
+            "UNEXPECTED_OBJECT",
+            f"{obj_type}:{obj_name}",
+            "Unexpected application schema object present",
+        )
+
+    missing = sorted(_EXPECTED_OBJECT_KEYS - actual_keys)
+    if missing:
+        obj_type, obj_name = missing[0]
+        raise SchemaVerificationError(
+            "PARTIAL_SCHEMA",
+            f"{obj_type}:{obj_name}",
+            "Required schema object is missing",
+        )
+
+    for key in sorted(_EXPECTED_OBJECT_KEYS):
+        obj_type, obj_name = key
+        expected_tbl, expected_sql = _REFERENCE_OBJECTS[key]
+        actual_tbl, actual_sql = actual_objects[key]
+        if actual_tbl != expected_tbl or actual_sql != expected_sql:
+            raise SchemaVerificationError(
+                "DEFINITION_MISMATCH",
+                f"{obj_type}:{obj_name}",
+                "Stored schema definition does not match pinned reference",
+            )
+
+    for table_name in ("trust", "replay"):
+        expected_meta = _REFERENCE_TABLES[table_name]
+        actual_meta = actual_tables[table_name]
+        if actual_meta["table_list"] != expected_meta["table_list"]:
+            raise SchemaVerificationError(
+                "METADATA_MISMATCH",
+                f"table:{table_name}",
+                "Table metadata or STRICT flag mismatch",
+            )
+        if actual_meta["columns"] != expected_meta["columns"]:
+            raise SchemaVerificationError(
+                "METADATA_MISMATCH",
+                f"table:{table_name}",
+                "Column order, type, nullability, default, or primary key mismatch",
+            )
+        if actual_meta["foreign_keys"] != expected_meta["foreign_keys"]:
+            raise SchemaVerificationError(
+                "METADATA_MISMATCH",
+                f"table:{table_name}",
+                "Foreign key constraint mismatch",
+            )
+        if actual_meta["indexes"] != expected_meta["indexes"]:
+            raise SchemaVerificationError(
+                "METADATA_MISMATCH",
+                f"table:{table_name}",
+                "Index or UNIQUE constraint metadata mismatch",
+            )

@@ -9,6 +9,7 @@ import os
 import stat
 from pathlib import Path
 from weakref import WeakSet
+from integrated_v1 import ContextIdentity
 from integrated_trust_sql_v1 import TrustOperation
 from functools import wraps
 from contextlib import contextmanager
@@ -824,6 +825,41 @@ class DatabaseOwnership:
         if key not in self.__write_transactions or self.__write_transactions[key] is not transaction:
             raise OwnershipInvalid("Write transaction binding mismatch")
         return key
+
+    @_serialized
+    def _verify_schema(self, connection, token, transaction):
+        with self._verified_schema_scope(connection, token, transaction):
+            pass
+
+    @_serialized
+    def _replay_state(self, connection, token, transaction, context):
+        if type(context) is not ContextIdentity:
+            raise ValueError("Expected canonical ContextIdentity")
+        key = ContextIdentity(
+            context.role, context.local_identity, context.peer_identity, context.handshake_id
+        ).replay_key
+        with self._verified_schema_scope(connection, token, transaction):
+            return connection._replay_state_sql(key)
+
+    @contextmanager
+    def _verified_schema_scope(self, connection, token, transaction):
+        from integrated_schema_policy_v1 import SchemaVerificationError
+
+        key = self._require_write_binding(connection, token, transaction, draining=False)
+        self.__transaction_transition = True
+        try:
+            self._owner.require_operation(
+                self.__transaction_tokens[key], authority=self.__owner_authority
+            )
+            connection._verify_schema_sql()
+            yield
+        except SchemaVerificationError:
+            raise
+        except BaseException:
+            self._invalidate_transaction(key)
+            raise
+        finally:
+            self.__transaction_transition = False
 
     @_serialized
     def _peer_operation(self, connection, token, transaction, peer, *, operation):

@@ -14,6 +14,7 @@ import sqlite3
 import threading
 
 from integrated_schema_policy_v1 import SchemaVerificationError, verify_main_schema
+from integrated_store_v1 import reserve_in_transaction
 from integrated_trust_sql_v1 import ENROLL_PEER, TRUST_SNAPSHOT, TrustOperation, update_trust
 
 from integrated_database_ownership_v1 import (
@@ -55,6 +56,10 @@ class ManagedWriteTransaction:
 
     def retrust_peer(self, peer):
         return self.__connection._peer_operation(self, peer, operation=TrustOperation.RETRUST)
+
+    def reserve(self, context, revision):
+        """Reserve this handshake provisionally until the transaction commits."""
+        return self.__connection._reserve_replay(self, context, revision)
 
     def pending_count(self):
         """Count replay records awaiting completion in this transaction."""
@@ -257,6 +262,20 @@ class ManagedConnection:
                 self, self.__token, transaction, authority=self.__authority
             )
             return transaction
+
+    def _reserve_replay(self, transaction, context, revision):
+        self._require_context()
+        with self.__mutex:
+            self._require_open()
+            return self.__owner._reserve_replay(
+                self, self.__token, transaction, context, revision, authority=self.__authority
+            )
+
+    def _reserve_replay_sql(self, context, revision):
+        result = reserve_in_transaction(self.__connection, context, revision)
+        if not self.__connection.in_transaction:
+            raise ManagedConnectionError("SQLite transaction ended during replay reservation")
+        return result
 
     def _pending_count(self, transaction):
         self._require_context()

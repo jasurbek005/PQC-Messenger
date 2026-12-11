@@ -7,7 +7,7 @@ Not approved for production use.
 
 import sqlite3
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 
 from integrated_trust_sql_v1 import ENROLL_PEER, TRUST_SNAPSHOT, update_trust
 from integrated_v1 import (
@@ -73,6 +73,38 @@ CREATE TABLE IF NOT EXISTS replay (
 CREATE INDEX IF NOT EXISTS replay_peer_state
 ON replay(peer,state);
 """
+
+
+def reserve_in_transaction(db, context, revision):
+    """Apply the replay admission rules inside the caller's write transaction."""
+    if not db.in_transaction:
+        raise RuntimeError("Replay reservation requires an active transaction")
+    peer = context.peer_identity
+    key = context.replay_key
+    with closing(db.execute(
+        "SELECT revision,trusted,exhausted FROM main.trust WHERE peer=?", (peer,)
+    )) as cursor:
+        if cursor.fetchone() != (revision, 1, 0):
+            return "UNTRUSTED"
+    with closing(db.execute("SELECT 1 FROM main.replay WHERE replay_key=?", (key,))) as cursor:
+        if cursor.fetchone() is not None:
+            return "DUPLICATE"
+    pending = "state IN ('RESERVED','RECOVERY')"
+    with closing(db.execute("SELECT COUNT(*) FROM main.replay WHERE " + pending)) as cursor:
+        if cursor.fetchone()[0] >= GLOBAL_LIMIT:
+            return "GLOBAL_LIMIT"
+    with closing(db.execute(
+        "SELECT COUNT(*) FROM main.replay WHERE peer=? AND " + pending, (peer,)
+    )) as cursor:
+        if cursor.fetchone()[0] >= PEER_LIMIT:
+            return "PEER_LIMIT"
+    with closing(db.execute(
+        "INSERT INTO main.replay VALUES (?,?,?,?,?,?,'RESERVED')",
+        (key, int(context.role), context.local_identity, peer, context.handshake_id, revision),
+    )) as cursor:
+        if cursor.rowcount != 1:
+            raise RuntimeError("Expected one new replay record")
+    return "RESERVED"
 
 
 class DurableStore:
@@ -176,56 +208,7 @@ class DurableStore:
         require_revision(revision)
 
         with self.writer() as db:
-            trust = db.execute(
-                TRUST_SNAPSHOT,
-                (context.peer_identity,)
-            ).fetchone()
-
-            if trust != (revision, 1, 0):
-                return "UNTRUSTED"
-
-            duplicate = db.execute(
-                """SELECT 1 FROM replay
-                   WHERE replay_key=?""",
-                (context.replay_key,)
-            ).fetchone()
-
-            if duplicate is not None:
-                return "DUPLICATE"
-
-            total = db.execute(
-                """SELECT COUNT(*) FROM replay
-                   WHERE state IN
-                   ('RESERVED','RECOVERY')"""
-            ).fetchone()[0]
-
-            if total >= GLOBAL_LIMIT:
-                return "GLOBAL_LIMIT"
-
-            peer_count = db.execute(
-                """SELECT COUNT(*) FROM replay
-                   WHERE peer=? AND state IN
-                   ('RESERVED','RECOVERY')""",
-                (context.peer_identity,)
-            ).fetchone()[0]
-
-            if peer_count >= PEER_LIMIT:
-                return "PEER_LIMIT"
-
-            db.execute(
-                """INSERT INTO replay VALUES
-                   (?,?,?,?,?,?,'RESERVED')""",
-                (
-                    context.replay_key,
-                    int(context.role),
-                    context.local_identity,
-                    context.peer_identity,
-                    context.handshake_id,
-                    revision,
-                )
-            )
-
-            return "RESERVED"
+            return reserve_in_transaction(db, context, revision)
 
     def replay_state(self, context):
         if type(context) is not ContextIdentity:

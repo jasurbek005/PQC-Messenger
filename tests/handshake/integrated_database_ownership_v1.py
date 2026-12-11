@@ -9,7 +9,7 @@ import os
 import stat
 from pathlib import Path
 from weakref import WeakSet
-from integrated_v1 import ContextIdentity
+from integrated_v1 import ContextIdentity, require_revision
 from integrated_trust_sql_v1 import TrustOperation
 from functools import wraps
 from contextlib import contextmanager
@@ -831,13 +831,24 @@ class DatabaseOwnership:
         with self._verified_schema_scope(connection, token, transaction):
             pass
 
-    @_serialized
-    def _replay_state(self, connection, token, transaction, context):
+    @staticmethod
+    def _canonical_replay_context(context):
         if type(context) is not ContextIdentity:
             raise ValueError("Expected canonical ContextIdentity")
-        key = ContextIdentity(
+        return ContextIdentity(
             context.role, context.local_identity, context.peer_identity, context.handshake_id
-        ).replay_key
+        )
+
+    @_serialized
+    def _reserve_replay(self, connection, token, transaction, context, revision):
+        canonical = self._canonical_replay_context(context)
+        require_revision(revision)
+        with self._verified_schema_scope(connection, token, transaction):
+            return connection._reserve_replay_sql(canonical, revision)
+
+    @_serialized
+    def _replay_state(self, connection, token, transaction, context):
+        key = self._canonical_replay_context(context).replay_key
         with self._verified_schema_scope(connection, token, transaction):
             return connection._replay_state_sql(key)
 

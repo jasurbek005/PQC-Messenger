@@ -65,6 +65,36 @@ ON replay(peer,state)
 """.strip(),
 )
 
+INTENT_SCHEMA = """CREATE TABLE intent (
+    replay_key BLOB PRIMARY KEY
+        REFERENCES replay(replay_key),
+
+    installation_id BLOB UNIQUE NOT NULL
+        CHECK(length(installation_id)=32),
+
+    sid TEXT UNIQUE NOT NULL
+        CHECK(length(sid)=64),
+
+    th5 BLOB NOT NULL
+        CHECK(length(th5)=64),
+
+    generation INTEGER NOT NULL
+        CHECK(generation>=1),
+
+    revision INTEGER NOT NULL
+        CHECK(revision>=1),
+
+    fence INTEGER NOT NULL DEFAULT 0
+        CHECK(fence>=0),
+
+    state TEXT NOT NULL
+        CHECK(state IN (
+            'PENDING',
+            'COMMITTED',
+            'ABORTED'
+        ))
+) STRICT"""
+
 _EXPECTED_OBJECT_KEYS = frozenset(
     {
         ("table", "trust"),
@@ -111,7 +141,7 @@ def _collect_schema_snapshot(connection):
     }
 
     tables = {}
-    for table_name in ("trust", "replay"):
+    for table_name in ("trust", "replay", "intent"):
         if ("table", table_name) not in objects:
             continue
         columns = tuple(
@@ -158,7 +188,7 @@ def _build_reference_snapshot():
     ref = sqlite3.connect(":memory:", isolation_level=None)
     try:
         _fetch_all(ref, "PRAGMA foreign_keys=ON")
-        for statement in REFERENCE_SCHEMA_STATEMENTS:
+        for statement in (*REFERENCE_SCHEMA_STATEMENTS, INTENT_SCHEMA):
             _fetch_all(ref, statement)
         return _collect_schema_snapshot(ref)
     finally:
@@ -187,7 +217,11 @@ def verify_main_schema(connection):
         )
 
     actual_keys = frozenset(actual_objects.keys())
-    unexpected = sorted(actual_keys - _EXPECTED_OBJECT_KEYS)
+    has_intent = ("table", "intent") in actual_keys
+    expected_keys = _EXPECTED_OBJECT_KEYS
+    if has_intent:
+        expected_keys = expected_keys | {("table", "intent")}
+    unexpected = sorted(actual_keys - expected_keys)
     if unexpected:
         obj_type, obj_name = unexpected[0]
         raise SchemaVerificationError(
@@ -196,7 +230,7 @@ def verify_main_schema(connection):
             "Unexpected application schema object present",
         )
 
-    missing = sorted(_EXPECTED_OBJECT_KEYS - actual_keys)
+    missing = sorted(expected_keys - actual_keys)
     if missing:
         obj_type, obj_name = missing[0]
         raise SchemaVerificationError(
@@ -205,7 +239,7 @@ def verify_main_schema(connection):
             "Required schema object is missing",
         )
 
-    for key in sorted(_EXPECTED_OBJECT_KEYS):
+    for key in sorted(expected_keys):
         obj_type, obj_name = key
         expected_tbl, expected_sql = _REFERENCE_OBJECTS[key]
         actual_tbl, actual_sql = actual_objects[key]
@@ -216,7 +250,7 @@ def verify_main_schema(connection):
                 "Stored schema definition does not match pinned reference",
             )
 
-    for table_name in ("trust", "replay"):
+    for table_name in (("trust", "replay", "intent") if has_intent else ("trust", "replay")):
         expected_meta = _REFERENCE_TABLES[table_name]
         actual_meta = actual_tables[table_name]
         if actual_meta["table_list"] != expected_meta["table_list"]:
@@ -245,7 +279,10 @@ def verify_main_schema(connection):
             )
 
 
-def initialize_main_schema(connection, journal_mode):
+    return has_intent
+
+
+def initialize_main_schema(connection, journal_mode, *, with_intent=False):
     """Prepare the pinned schema inside a caller-owned write transaction."""
     if not connection.in_transaction:
         raise SchemaVerificationError("TRANSACTION_REQUIRED", "main", "No active transaction")
@@ -256,14 +293,18 @@ def initialize_main_schema(connection, journal_mode):
         if actual != [(expected,)]:
             raise SchemaVerificationError("CONFIGURATION_MISMATCH", pragma, f"Expected {expected}")
     try:
-        verify_main_schema(connection)
+        has_intent = verify_main_schema(connection)
     except SchemaVerificationError as exc:
         if exc.category != "EMPTY_SCHEMA":
             raise
+        for statement in REFERENCE_SCHEMA_STATEMENTS:
+            _fetch_all(connection, statement)
     else:
-        return False
+        if not with_intent or has_intent:
+            return False
 
-    for statement in REFERENCE_SCHEMA_STATEMENTS:
-        _fetch_all(connection, statement)
-    verify_main_schema(connection)
+    if with_intent:
+        _fetch_all(connection, INTENT_SCHEMA)
+    if not verify_main_schema(connection) and with_intent:
+        raise SchemaVerificationError("PARTIAL_SCHEMA", "intent", "Missing intent table")
     return True

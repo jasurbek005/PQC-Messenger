@@ -62,10 +62,14 @@ class ManagedWriteTransaction:
         """Reserve this handshake provisionally until the transaction commits."""
         return self.__connection._reserve_replay(self, context, revision)
 
+    def prepare_intent(self, binding):
+        """Record provisional installation intent. This does not authenticate a peer."""
+        return self.__connection._prepare_intent(self, binding)
+
     def abort_reservation(self, context, revision):
         """Abort a pre-intent reservation after worker ownership is resolved.
 
-        Only for the base trust/replay schema. Results are provisional until commit.
+        An existing intent requires recovery. Results are provisional until commit.
         """
         return self.__connection._abort_reservation(self, context, revision)
 
@@ -261,18 +265,21 @@ class ManagedConnection:
         with self.__mutex:
             self._require_open()
 
-    def initialize_schema(self, *, authority, journal_mode):
+    def initialize_schema(self, *, authority, journal_mode, with_intent=False):
         """Return True for creation or False for a verified match, after commit."""
         self._require_context()
         if authority is not self.__authority:
             raise OwnershipInvalid("Schema initialization authority mismatch")
+        if type(with_intent) is not bool:
+            raise ValueError("Expected boolean with_intent")
         if type(journal_mode) is not str or journal_mode not in ("DELETE", "WAL"):
             raise ValueError("Expected journal mode DELETE or WAL")
         with self.__mutex:
             transaction = self.begin_write()
             try:
                 created = self.__owner._initialize_schema(
-                    self, self.__token, transaction, journal_mode, authority=authority
+                    self, self.__token, transaction, journal_mode, with_intent,
+                    authority=authority
                 )
             except BaseException:
                 # A failed rollback retains the binding and chains the original error.
@@ -281,8 +288,8 @@ class ManagedConnection:
             transaction.commit()
             return created
 
-    def _initialize_schema_sql(self, journal_mode):
-        return initialize_main_schema(self.__connection, journal_mode)
+    def _initialize_schema_sql(self, journal_mode, with_intent):
+        return initialize_main_schema(self.__connection, journal_mode, with_intent=with_intent)
 
     def begin_write(self):
         self._require_context()
@@ -294,6 +301,49 @@ class ManagedConnection:
             )
             return transaction
 
+    def _prepare_intent(self, transaction, binding):
+        self._require_context()
+        with self.__mutex:
+            self._require_open()
+            return self.__owner._prepare_intent(
+                self, self.__token, transaction, binding, authority=self.__authority
+            )
+
+    def _prepare_intent_sql(self, binding):
+        db = self.__connection
+        ctx = binding.context
+        key = binding.replay_key
+
+        def one(sql, args):
+            with closing(db.execute(sql, args)) as cursor:
+                return cursor.fetchone()
+
+        if one("SELECT revision,trusted,exhausted FROM main.trust WHERE peer=?",
+               (ctx.peer_identity,)) != (binding.revision, 1, 0):
+            return "UNTRUSTED"
+        if one("""SELECT role,local_identity,peer,handshake_id,revision,state
+                  FROM main.replay WHERE replay_key=?""", (key,)) != (
+            int(ctx.role), ctx.local_identity, ctx.peer_identity, ctx.handshake_id,
+            binding.revision, "RESERVED"
+        ):
+            return "INVALID_RESERVATION"
+        values = (binding.installation_id, binding.sid, binding.th5,
+                  binding.generation, binding.revision)
+        existing = one("""SELECT installation_id,sid,th5,generation,revision,state
+                          FROM main.intent WHERE replay_key=?""", (key,))
+        if existing is not None:
+            return "ALREADY_PREPARED" if existing == (*values, "PENDING") else "CONFLICT"
+        if one("SELECT 1 FROM main.intent WHERE installation_id=? OR sid=?", values[:2]):
+            return "CONFLICT"
+        with closing(db.execute(
+            """INSERT INTO main.intent
+               (replay_key,installation_id,sid,th5,generation,revision,fence,state)
+               VALUES (?,?,?,?,?,?,0,'PENDING')""", (key, *values)
+        )) as cursor:
+            if cursor.rowcount != 1 or not db.in_transaction:
+                raise ManagedConnectionError("Intent preparation failed")
+        return "PREPARED"
+
     def _abort_reservation(self, transaction, context, revision):
         self._require_context()
         with self.__mutex:
@@ -302,18 +352,11 @@ class ManagedConnection:
                 self, self.__token, transaction, context, revision, authority=self.__authority
             )
 
-    def _abort_reservation_sql(self, context, revision):
+    def _abort_reservation_sql(self, context, revision, has_intent):
         db = self.__connection
         key = context.replay_key
         expected = (int(context.role), context.local_identity, context.peer_identity,
                     context.handshake_id, revision)
-        # The pinned base schema excludes coordinator tables. Never skip
-        # intent/session checks if the schema policy is expanded later.
-        with closing(db.execute(
-            "SELECT 1 FROM main.sqlite_schema WHERE name COLLATE NOCASE IN ('intent','session')"
-        )) as cursor:
-            if cursor.fetchone() is not None:
-                raise ManagedConnectionError("Coordinator schema requires fenced abort")
         with closing(db.execute(
             """SELECT role, local_identity, peer, handshake_id, revision, state
                FROM main.replay WHERE replay_key=?""", (key,)
@@ -323,6 +366,12 @@ class ManagedConnection:
             return "NOT_FOUND"
         if row[:5] != expected:
             return "CONFLICT"
+        if has_intent:
+            with closing(db.execute(
+                "SELECT 1 FROM main.intent WHERE replay_key=?", (key,)
+            )) as cursor:
+                if cursor.fetchone() is not None:
+                    return "RECOVERY_REQUIRED"
         if row[5] == "ABORTED":
             return "ALREADY_ABORTED"
         if row[5] != "RESERVED":
@@ -415,9 +464,11 @@ class ManagedConnection:
         raw = self.__connection
         if raw is None or not raw.in_transaction:
             raise ManagedConnectionError("Write transaction is not active")
-        verify_main_schema(raw)
+        has_intent = verify_main_schema(raw)
         if not raw.in_transaction:
             raise ManagedConnectionError("SQLite transaction ended unexpectedly")
+
+        return has_intent
 
     def _peer_operation(self, transaction, peer, *, operation):
         self._require_context()

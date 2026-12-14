@@ -827,14 +827,14 @@ class DatabaseOwnership:
         return key
 
     @_serialized
-    def _initialize_schema(self, connection, token, transaction, journal_mode):
+    def _initialize_schema(self, connection, token, transaction, journal_mode, with_intent):
         key = self._require_write_binding(connection, token, transaction, draining=False)
         self.__transaction_transition = True
         try:
             self._owner.require_operation(
                 self.__transaction_tokens[key], authority=self.__owner_authority
             )
-            return connection._initialize_schema_sql(journal_mode)
+            return connection._initialize_schema_sql(journal_mode, with_intent)
         finally:
             self.__transaction_transition = False
 
@@ -859,11 +859,27 @@ class DatabaseOwnership:
             return connection._reserve_replay_sql(canonical, revision)
 
     @_serialized
+    def _prepare_intent(self, connection, token, transaction, binding):
+        from integrated_activation_v1 import InstallationBinding
+        from integrated_schema_policy_v1 import SchemaVerificationError
+
+        if type(binding) is not InstallationBinding:
+            raise ValueError("Invalid installation binding")
+        canonical = InstallationBinding(
+            self._canonical_replay_context(binding.context), binding.installation_id,
+            binding.th5, binding.generation, binding.revision
+        )
+        with self._verified_schema_scope(connection, token, transaction) as has_intent:
+            if not has_intent:
+                raise SchemaVerificationError("PARTIAL_SCHEMA", "intent", "Initialize intent first")
+            return connection._prepare_intent_sql(canonical)
+
+    @_serialized
     def _abort_reservation(self, connection, token, transaction, context, revision):
         canonical = self._canonical_replay_context(context)
         require_revision(revision)
-        with self._verified_schema_scope(connection, token, transaction):
-            return connection._abort_reservation_sql(canonical, revision)
+        with self._verified_schema_scope(connection, token, transaction) as has_intent:
+            return connection._abort_reservation_sql(canonical, revision, has_intent)
 
     @_serialized
     def _replay_state(self, connection, token, transaction, context):
@@ -886,8 +902,8 @@ class DatabaseOwnership:
             self._owner.require_operation(
                 self.__transaction_tokens[key], authority=self.__owner_authority
             )
-            connection._verify_schema_sql()
-            yield
+            has_intent = connection._verify_schema_sql()
+            yield has_intent
         except SchemaVerificationError:
             raise
         except BaseException:

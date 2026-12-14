@@ -98,7 +98,7 @@ class ManagedWriteTransaction:
 
 class ManagedConnection:
 
-    def __init__(self, owner, *, authority):
+    def __init__(self, owner, *, authority, key_protector=None):
 
         if type(owner) is not DatabaseOwnership:
             raise TypeError(
@@ -110,6 +110,11 @@ class ManagedConnection:
                 "Managed authority required"
             )
 
+        if key_protector is not None:
+            from integrated_key_protection_v1 import SessionKeyProtector
+            if type(key_protector) is not SessionKeyProtector:
+                raise TypeError("Expected SessionKeyProtector")
+        self.__protector = key_protector
         self.__owner = owner
         self.__authority = authority
 
@@ -293,13 +298,47 @@ class ManagedConnection:
             return created
 
     def _initialize_schema_sql(self, journal_mode, with_intent, with_sessions):
-        return initialize_main_schema(
-            self.__connection, journal_mode, with_intent=with_intent, with_sessions=with_sessions
+        from integrated_schema_policy_v1 import KEY_CHECK_SCHEMA
+        db = self.__connection
+        with closing(db.execute(
+            "SELECT 1 FROM main.sqlite_schema WHERE lower(substr(name,1,7)) != 'sqlite_' LIMIT 1"
+        )) as cursor:
+            empty = cursor.fetchone() is None
+        changed = initialize_main_schema(
+            db, journal_mode, with_intent=with_intent, with_sessions=with_sessions
         )
+        if empty and self.__protector is not None:
+            if not with_sessions:
+                raise ValueError("Protected initialization requires with_sessions=True")
+            db.execute(KEY_CHECK_SCHEMA).close()
+            db.execute("INSERT INTO main.key_check VALUES (1,?)",
+                       (self.__protector._new_check(),)).close()
+            verify_main_schema(db, require_sessions=True)
+        self._check_protection_sql()
+        return changed
+
+    def _check_protection_sql(self):
+        with closing(self.__connection.execute(
+            "SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='key_check'"
+        )) as cursor:
+            protected = cursor.fetchone() is not None
+        if protected != (self.__protector is not None):
+            raise SchemaVerificationError("KEY_POLICY", "key_check", "Wrapping policy mismatch")
+        if protected:
+            self.__protector._verify_check(self.__connection)
+
+    def _coordinator_wrapper(self, authority, synthetic):
+        if authority is not self.__authority:
+            raise OwnershipInvalid("Coordinator authority mismatch")
+        if self.__protector is None:
+            return synthetic
+        if synthetic is not None:
+            raise ValueError("Synthetic wrapper disabled for protected storage")
+        return self.__protector.wrap
 
     def install_session(self, binding, fence, wrapped, now_ms, deadline_ms, *,
                         authority, m3=None, m4=None):
-        """Commit synthetic session data using an already committed fence.
+        """Commit session data using an already committed fence.
 
         DURABLE is a persistence result only. Reconcile before publication.
         """
@@ -343,7 +382,8 @@ class ManagedConnection:
     def _restart_recovery_sql(self, request):
         from integrated_restart_v1 import restart_in_transaction
         verify_main_schema(self.__connection, require_sessions=True)
-        return restart_in_transaction(self.__connection, *request)
+        self._check_protection_sql()
+        return restart_in_transaction(self.__connection, *request, protector=self.__protector)
 
     def reconcile(self, binding, *, authority, reported_durable=False):
         """Inspect one stable snapshot without changing installation state."""
@@ -394,6 +434,7 @@ class ManagedConnection:
     def _coordinator_check_sql(self, context, revision, retiring):
         db = self.__connection
         verify_main_schema(db, require_sessions=True)
+        self._check_protection_sql()
         if context is None:
             return None
 
@@ -421,11 +462,15 @@ class ManagedConnection:
     def _recover_session_sql(self, action, binding, reported):
         from integrated_managed_recovery_v1 import recover_in_transaction
         verify_main_schema(self.__connection, require_sessions=True)
-        return recover_in_transaction(self.__connection, action, binding, reported)
+        self._check_protection_sql()
+        return recover_in_transaction(self.__connection, action, binding, reported, protector=self.__protector)
 
     def _install_session_sql(self, request):
         from integrated_managed_install_v1 import install_in_transaction
         verify_main_schema(self.__connection, require_sessions=True)
+        self._check_protection_sql()
+        if self.__protector is not None:
+            self.__protector.unwrap(request[0], request[2])
         return install_in_transaction(self.__connection, *request)
 
     def begin_write(self):

@@ -155,6 +155,11 @@ SESSION_SCHEMA = (
     """CREATE INDEX session_peer_state
 ON session(peer,state)""",
 )
+KEY_CHECK_SCHEMA = """CREATE TABLE key_check (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    proof BLOB NOT NULL CHECK(length(proof)=28)
+) STRICT"""
+
 _SESSION_TABLES = ("session", "wrapped_keys", "outgoing", "incoming", "completion")
 _SESSION_KEYS = frozenset(("table", name) for name in _SESSION_TABLES) | {
     ("index", "session_peer_state")
@@ -206,7 +211,7 @@ def _collect_schema_snapshot(connection):
     }
 
     tables = {}
-    for table_name in ("trust", "replay", "intent", *_SESSION_TABLES):
+    for table_name in ("trust", "replay", "intent", "key_check", *_SESSION_TABLES):
         if ("table", table_name) not in objects:
             continue
         columns = tuple(
@@ -253,7 +258,7 @@ def _build_reference_snapshot():
     ref = sqlite3.connect(":memory:", isolation_level=None)
     try:
         _fetch_all(ref, "PRAGMA foreign_keys=ON")
-        for statement in (*REFERENCE_SCHEMA_STATEMENTS, INTENT_SCHEMA, *SESSION_SCHEMA):
+        for statement in (*REFERENCE_SCHEMA_STATEMENTS, INTENT_SCHEMA, *SESSION_SCHEMA, KEY_CHECK_SCHEMA):
             _fetch_all(ref, statement)
         return _collect_schema_snapshot(ref)
     finally:
@@ -286,6 +291,9 @@ def verify_main_schema(connection, *, require_sessions=False):
     expected_keys = _EXPECTED_OBJECT_KEYS
     if has_intent:
         expected_keys = expected_keys | {("table", "intent")}
+    if ("table", "key_check") in actual_keys:
+        expected_keys = expected_keys | {("table", "key_check")}
+        require_sessions = True
     if require_sessions or actual_keys & _SESSION_KEYS:
         expected_keys = expected_keys | _SESSION_KEYS | {("table", "intent")}
     unexpected = sorted(actual_keys - expected_keys)

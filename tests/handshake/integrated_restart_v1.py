@@ -18,7 +18,7 @@ def validate_request(local, inspect, abort, reported):
     return local, frozenset(inspect), frozenset(abort), frozenset(reported)
 
 
-def restart_in_transaction(db, local, inspect, abort, reported, protected):
+def restart_in_transaction(db, local, inspect, abort, reported, protected, *, protector=None):
     """Do not publish sessions or return stored keys. Caller owns the transaction."""
     if not db.in_transaction:
         raise RuntimeError("Startup inspection requires an active transaction")
@@ -70,7 +70,7 @@ def restart_in_transaction(db, local, inspect, abort, reported, protected):
             results[key] = "CONFLICT"
             continue
         item = InstallationBinding(ctx, iid, th5, generation, revision)
-        status = recover_in_transaction(db, "inspect", item, key in protected)
+        status = recover_in_transaction(db, "inspect", item, key in protected, protector=protector)
         if key in abort and status in ("WRITER_UNFENCED", "ABSENT"):
             if status == "WRITER_UNFENCED":
                 if recover_in_transaction(db, "fence", item, False) != "FENCED":

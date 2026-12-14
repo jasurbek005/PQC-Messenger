@@ -20,7 +20,7 @@ class ManagedCoordinatorStore(InitiatorAdmissionStore, ResponderM3AdmissionStore
             raise ValueError("Expected a managed connection")
         if wrap_keys is not None and not callable(wrap_keys):
             raise ValueError("Expected trusted synthetic key wrapper")
-        self._wrap_keys = wrap_keys
+        self._wrap_keys = connection._coordinator_wrapper(authority, wrap_keys)
         self.__connection = connection
         self.__authority = authority
         with self._operation():

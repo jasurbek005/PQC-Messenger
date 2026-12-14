@@ -16,7 +16,7 @@ def canonical_binding(item):
     )
 
 
-def recover_in_transaction(db, action, item, reported):
+def recover_in_transaction(db, action, item, reported, *, protector=None):
     """Caller verifies the session schema and owns rollback and commit."""
     if not db.in_transaction or action not in ("inspect", "fence", "abort"):
         raise RuntimeError("Invalid recovery operation")
@@ -76,6 +76,12 @@ def recover_in_transaction(db, action, item, reported):
     result = RecoveryStore.classify_snapshot(
         item, reported, intent, replay, sessions, records, trust == (item.revision, 1, 0)
     )
+    if result == "COMPLETE" and protector is not None:
+        from integrated_key_protection_v1 import KeyProtectionError
+        try:
+            protector.unwrap(item, records["wrapped_keys"][1])
+        except KeyProtectionError:
+            return "CORRUPT"
     if action == "inspect":
         return result
     if result == "ABORTED":

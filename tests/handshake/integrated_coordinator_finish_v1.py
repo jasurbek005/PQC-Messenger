@@ -102,6 +102,7 @@ def finish(owner, handle, role, frame):
         if complete:
             owner._registry._finish_installation(handle, complete=True)
             del owner._installations[key]
+            store._activate_traffic(handle, item)
             return "ESTABLISHED"
     finally:
         if key in owner._installations:
@@ -147,4 +148,6 @@ def recover(owner, handle, role):
         return result
     registry._retire_recovered(handle, record, outcome)
     del owner._installations[key]
+    if outcome is ProtocolState.ESTABLISHED:
+        store._activate_traffic(handle, item)
     return outcome.value

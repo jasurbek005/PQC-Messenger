@@ -21,6 +21,7 @@ class ManagedCoordinatorStore(InitiatorAdmissionStore, ResponderM3AdmissionStore
         if wrap_keys is not None and not callable(wrap_keys):
             raise ValueError("Expected trusted synthetic key wrapper")
         self._wrap_keys = connection._coordinator_wrapper(authority, wrap_keys)
+        self.__traffic = {}
         self.__connection = connection
         self.__authority = authority
         with self._operation():
@@ -114,3 +115,42 @@ class ManagedCoordinatorStore(InitiatorAdmissionStore, ResponderM3AdmissionStore
                 return "CONFLICT"
             result = self._inspect_installation(item, False)
         return result
+
+    def _activate_traffic(self, handle, item):
+        # Only the exact live coordinator handle is admitted. No SID-only resume.
+        self.__traffic[id(handle)] = (handle, item, 0, None)
+
+    def _traffic_entry(self, handle):
+        from integrated_message_v1 import MessageRejected
+        self.__connection.require_open()
+        entry = self.__traffic.get(id(handle))
+        if entry is None or entry[0] is not handle:
+            raise MessageRejected("Unknown message handle")
+        return entry
+
+    def close_traffic(self, handle):
+        """Drop local traffic access without changing durable session state."""
+        self._traffic_entry(handle)
+        del self.__traffic[id(handle)]
+
+    def encrypt_message(self, handle, plaintext):
+        """Reserve before sealing. A failed encryption burns the committed counter."""
+        from integrated_message_v1 import validate_payload
+        validate_payload(plaintext, True)
+        _, item, outgoing, incoming = self._traffic_entry(handle)
+        step = self.__connection._message_step
+        counter = step(item, "reserve", None, (outgoing, incoming), authority=self.__authority)
+        expected = (counter + 1, incoming)
+        self.__traffic[id(handle)] = (handle, item, *expected)
+        return step(item, "seal", plaintext, expected, authority=self.__authority)
+
+    def decrypt_message(self, handle, packet):
+        """Return plaintext only after the replay update commits."""
+        from integrated_message_v1 import validate_payload
+        validate_payload(packet, False)
+        _, item, outgoing, incoming = self._traffic_entry(handle)
+        counter, plaintext = self.__connection._message_step(
+            item, "open", packet, (outgoing, incoming), authority=self.__authority
+        )
+        self.__traffic[id(handle)] = (handle, item, outgoing, counter)
+        return plaintext

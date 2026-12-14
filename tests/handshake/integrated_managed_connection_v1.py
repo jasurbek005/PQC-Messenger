@@ -115,6 +115,7 @@ class ManagedConnection:
             if type(key_protector) is not SessionKeyProtector:
                 raise TypeError("Expected SessionKeyProtector")
         self.__protector = key_protector
+        self.__send_reservation = None
         self.__owner = owner
         self.__authority = authority
 
@@ -464,6 +465,34 @@ class ManagedConnection:
         verify_main_schema(self.__connection, require_sessions=True)
         self._check_protection_sql()
         return recover_in_transaction(self.__connection, action, binding, reported, protector=self.__protector)
+
+    def _message_step(self, item, action, data, expected, *, authority):
+        self._require_context()
+        if authority is not self.__authority:
+            raise OwnershipInvalid("Message authority mismatch")
+        with self.__mutex:
+            grant = self.__send_reservation
+            self.__send_reservation = None
+            if action == "seal" and (grant is None or grant[0] is not item or grant[1] != expected):
+                raise OwnershipInvalid("Missing one-use send reservation")
+            txn = self.begin_write()
+            try:
+                result = self.__owner._message_step(
+                    self, self.__token, txn, item, action, data, expected, authority=authority
+                )
+            except BaseException:
+                txn.rollback()
+                raise
+            txn.commit()
+            if action == "reserve":
+                self.__send_reservation = (item, (result + 1, expected[1]))
+            return result
+
+    def _message_sql(self, item, action, data, expected):
+        from integrated_message_v1 import process
+        verify_main_schema(self.__connection, require_sessions=True)
+        self._check_protection_sql()
+        return process(self.__connection, self.__protector, item, action, data, expected)
 
     def _install_session_sql(self, request):
         from integrated_managed_install_v1 import install_in_transaction

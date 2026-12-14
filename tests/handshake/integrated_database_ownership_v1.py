@@ -858,8 +858,8 @@ class DatabaseOwnership:
         with self._verified_schema_scope(connection, token, transaction):
             return connection._reserve_replay_sql(canonical, revision)
 
-    @_serialized
-    def _prepare_intent(self, connection, token, transaction, binding):
+    @contextmanager
+    def _intent_scope(self, connection, token, transaction, binding):
         from integrated_activation_v1 import InstallationBinding
         from integrated_schema_policy_v1 import SchemaVerificationError
 
@@ -872,7 +872,17 @@ class DatabaseOwnership:
         with self._verified_schema_scope(connection, token, transaction) as has_intent:
             if not has_intent:
                 raise SchemaVerificationError("PARTIAL_SCHEMA", "intent", "Initialize intent first")
+            yield canonical
+
+    @_serialized
+    def _prepare_intent(self, connection, token, transaction, binding):
+        with self._intent_scope(connection, token, transaction, binding) as canonical:
             return connection._prepare_intent_sql(canonical)
+
+    @_serialized
+    def _acquire_fence(self, connection, token, transaction, binding):
+        with self._intent_scope(connection, token, transaction, binding) as canonical:
+            return connection._acquire_fence_sql(canonical)
 
     @_serialized
     def _abort_reservation(self, connection, token, transaction, context, revision):

@@ -66,6 +66,10 @@ class ManagedWriteTransaction:
         """Record provisional installation intent. This does not authenticate a peer."""
         return self.__connection._prepare_intent(self, binding)
 
+    def acquire_fence(self, binding):
+        """Return provisional 1 or None. Only use the fence after verified commit."""
+        return self.__connection._acquire_fence(self, binding)
+
     def abort_reservation(self, context, revision):
         """Abort a pre-intent reservation after worker ownership is resolved.
 
@@ -308,6 +312,38 @@ class ManagedConnection:
             return self.__owner._prepare_intent(
                 self, self.__token, transaction, binding, authority=self.__authority
             )
+
+    def _acquire_fence(self, transaction, binding):
+        self._require_context()
+        with self.__mutex:
+            self._require_open()
+            return self.__owner._acquire_fence(
+                self, self.__token, transaction, binding, authority=self.__authority
+            )
+
+    def _acquire_fence_sql(self, binding):
+        db = self.__connection
+        ctx = binding.context
+        # Only the initial writer can claim zero. Recovery owns later transitions.
+        with closing(db.execute(
+            """UPDATE main.intent SET fence=1
+               WHERE replay_key=? AND installation_id=? AND sid=? AND th5=?
+                 AND generation=? AND revision=? AND state='PENDING' AND fence=0
+                 AND EXISTS (
+                     SELECT 1 FROM main.replay AS r
+                     JOIN main.trust AS t ON t.peer=r.peer
+                     WHERE r.replay_key=intent.replay_key AND r.state='RESERVED'
+                       AND r.role=? AND r.local_identity=? AND r.peer=? AND r.handshake_id=?
+                       AND r.revision=intent.revision AND t.revision=r.revision
+                       AND t.trusted=1 AND t.exhausted=0
+                 )""",
+            (binding.replay_key, binding.installation_id, binding.sid, binding.th5,
+             binding.generation, binding.revision, int(ctx.role), ctx.local_identity,
+             ctx.peer_identity, ctx.handshake_id),
+        )) as cursor:
+            if cursor.rowcount not in (0, 1) or not db.in_transaction:
+                raise ManagedConnectionError("Unexpected installation fence outcome")
+            return 1 if cursor.rowcount == 1 else None
 
     def _prepare_intent_sql(self, binding):
         db = self.__connection

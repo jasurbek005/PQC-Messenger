@@ -243,3 +243,27 @@ def verify_main_schema(connection):
                 f"table:{table_name}",
                 "Index or UNIQUE constraint metadata mismatch",
             )
+
+
+def initialize_main_schema(connection, journal_mode):
+    """Prepare the pinned schema inside a caller-owned write transaction."""
+    if not connection.in_transaction:
+        raise SchemaVerificationError("TRANSACTION_REQUIRED", "main", "No active transaction")
+    for pragma, expected in (
+        ("journal_mode", journal_mode.lower()), ("foreign_keys", 1), ("synchronous", 2)
+    ):
+        actual = _fetch_all(connection, f"PRAGMA main.{pragma}")
+        if actual != [(expected,)]:
+            raise SchemaVerificationError("CONFIGURATION_MISMATCH", pragma, f"Expected {expected}")
+    try:
+        verify_main_schema(connection)
+    except SchemaVerificationError as exc:
+        if exc.category != "EMPTY_SCHEMA":
+            raise
+    else:
+        return False
+
+    for statement in REFERENCE_SCHEMA_STATEMENTS:
+        _fetch_all(connection, statement)
+    verify_main_schema(connection)
+    return True

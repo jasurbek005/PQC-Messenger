@@ -13,7 +13,7 @@ import os
 import sqlite3
 import threading
 
-from integrated_schema_policy_v1 import SchemaVerificationError, verify_main_schema
+from integrated_schema_policy_v1 import SchemaVerificationError, initialize_main_schema, verify_main_schema
 from integrated_store_v1 import reserve_in_transaction
 from integrated_trust_sql_v1 import ENROLL_PEER, TRUST_SNAPSHOT, TrustOperation, update_trust
 
@@ -252,6 +252,29 @@ class ManagedConnection:
 
         with self.__mutex:
             self._require_open()
+
+    def initialize_schema(self, *, authority, journal_mode):
+        """Return True for creation or False for a verified match, after commit."""
+        self._require_context()
+        if authority is not self.__authority:
+            raise OwnershipInvalid("Schema initialization authority mismatch")
+        if type(journal_mode) is not str or journal_mode not in ("DELETE", "WAL"):
+            raise ValueError("Expected journal mode DELETE or WAL")
+        with self.__mutex:
+            transaction = self.begin_write()
+            try:
+                created = self.__owner._initialize_schema(
+                    self, self.__token, transaction, journal_mode, authority=authority
+                )
+            except BaseException:
+                # A failed rollback retains the binding and chains the original error.
+                transaction.rollback()
+                raise
+            transaction.commit()
+            return created
+
+    def _initialize_schema_sql(self, journal_mode):
+        return initialize_main_schema(self.__connection, journal_mode)
 
     def begin_write(self):
         self._require_context()

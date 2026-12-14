@@ -78,6 +78,7 @@ class ResponderCoordinator:
         self._candidates = {}
         self._m4_candidates = {}
         self._abort_bindings = {}
+        self._installations = {}
         self._lock = Lock()
         self._blocked = False
         self._last_ms = 0
@@ -782,6 +783,7 @@ class ResponderCoordinator:
                 # Retain the exact completed ticket.
                 # Never advance directly to COMMITTING.
 
+                self._registry._pin_candidate(handle, candidate)
                 self._m4_candidates[key] = (
                     ticket,
                     candidate,
@@ -822,6 +824,20 @@ class ResponderCoordinator:
                         self._blocked = True
                         raise
 
+
+    def install_staged(self, handle):
+        """Install the exact staged responder result without publishing M4."""
+        from integrated_coordinator_finish_v1 import finish
+        from integrated_v1 import Role
+        with self._lock:
+            return finish(self, handle, Role.RESPONDER, None)
+
+    def recovery_binding(self, handle):
+        """Return the non-secret binding retained for an unresolved installation."""
+        with self._lock:
+            if self._registry.snapshot(handle) is None:
+                return None
+            return self._installations.get(handle.context.replay_key)
 
     def cancel_staged(self, handle):
         """Cancel M2 or M4 staging before installation.

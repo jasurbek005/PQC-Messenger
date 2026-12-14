@@ -15,9 +15,12 @@ class ManagedCoordinatorStore(InitiatorAdmissionStore, ResponderM3AdmissionStore
     No automatic installation, key publication or network transmission.
     """
 
-    def __init__(self, connection, *, authority):
+    def __init__(self, connection, *, authority, wrap_keys=None):
         if type(connection) is not ManagedConnection:
             raise ValueError("Expected a managed connection")
+        if wrap_keys is not None and not callable(wrap_keys):
+            raise ValueError("Expected trusted synthetic key wrapper")
+        self._wrap_keys = wrap_keys
         self.__connection = connection
         self.__authority = authority
         with self._operation():
@@ -72,3 +75,23 @@ class ManagedCoordinatorStore(InitiatorAdmissionStore, ResponderM3AdmissionStore
     def replay_state(self, context):
         with self._operation() as (txn, _):
             return txn.replay_state(context)
+
+    def _prepare_writer(self, item):
+        # Both records become usable only after the verified transaction commit.
+        with self._operation() as (txn, _):
+            status = txn.prepare_intent(item)
+            if status != "PREPARED":
+                return status
+            if txn.acquire_fence(item) != 1:
+                raise RuntimeError("New installation fence unavailable")
+        return "PREPARED"
+
+    def _install_and_check(self, item, wrapped, now, deadline, frames):
+        result = self.__connection.install_session(
+            item, 1, wrapped, now, deadline, authority=self.__authority, **frames
+        )
+        if result != "DURABLE":
+            return False
+        return self.__connection.reconcile(
+            item, authority=self.__authority, reported_durable=True
+        ) == "COMPLETE"

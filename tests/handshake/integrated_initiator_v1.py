@@ -73,6 +73,7 @@ class InitiatorCoordinator:
         self._candidates = {}
         self._m3_candidates = {}
         self._abort_bindings = {}
+        self._installations = {}
         self._lock = Lock()
         self._blocked = False
         self._last_ms = 0
@@ -737,6 +738,7 @@ class InitiatorCoordinator:
 
                 self._abort_bindings[key] = abort_binding
 
+                self._registry._pin_candidate(handle, candidate)
                 self._m3_candidates[key] = candidate
 
                 keep_context = True
@@ -817,6 +819,19 @@ class InitiatorCoordinator:
     def m3_staged_count(self):
         with self._lock:
             return len(self._m3_candidates)
+
+    def receive_m4(self, handle, frame):
+        """Verify M4 and complete a managed research installation."""
+        from integrated_coordinator_finish_v1 import finish
+        with self._lock:
+            return finish(self, handle, Role.INITIATOR, frame)
+
+    def recovery_binding(self, handle):
+        """Return the non-secret binding retained for an unresolved installation."""
+        with self._lock:
+            if self._registry.snapshot(handle) is None:
+                return None
+            return self._installations.get(handle.context.replay_key)
 
     def cancel_staged(self, handle):
         """Cancel an idle WAIT_M2 or WAIT_M4 context.

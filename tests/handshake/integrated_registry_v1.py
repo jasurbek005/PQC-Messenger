@@ -38,6 +38,7 @@ class _Entry:
     operation: int = 0
     status: OperationState = OperationState.IDLE
     ticket: OperationTicket | None = None
+    staged: tuple | None = None
 
 
 class ContextRegistry:
@@ -428,6 +429,57 @@ class ContextRegistry:
                 and entry.deadline_ms == expected_deadline
             )
 
+
+    def _pin_candidate(self, handle, candidate):
+        from weakref import ref
+        with self._lock:
+            entry = self._find(handle)
+            if entry is None or entry.staged is not None:
+                raise RuntimeError("Unexpected staging ownership")
+            entry.staged = (ref(candidate), handle.generation, entry.operation,
+                            entry.revision, entry.deadline_ms, entry.ticket)
+
+    def _check_candidate(self, handle, candidate, ticket, now, *, committing=False):
+        with self._lock:
+            entry = self._find(handle)
+            if entry is None or entry.staged is None:
+                raise RuntimeError("Missing staged evidence")
+            saved, generation, operation, revision, deadline, original = entry.staged
+            if (saved() is not candidate or original is not ticket or entry.ticket is not ticket
+                    or generation != handle.generation or operation != entry.operation
+                    or revision != entry.revision or deadline != entry.deadline_ms
+                    or candidate.context != handle.context):
+                raise RuntimeError("Staged evidence mismatch")
+            if ticket is None:
+                if entry.state is not ProtocolState.WAIT_M4 or entry.status is not OperationState.IDLE:
+                    raise RuntimeError("Expected idle initiator")
+            elif (entry.state is not ProtocolState.WAIT_M3 or entry.status is not OperationState.READY
+                  or not ticket_matches(entry.ticket, ticket, handle.context, generation,
+                                        operation, entry.state, revision, now) or ticket.deadline_ms != deadline):
+                raise RuntimeError("Expected ready responder")
+            if committing:
+                entry.staged = None
+                entry.ticket = None
+                entry.state = ProtocolState.COMMITTING
+                entry.status = OperationState.COMMITTING
+
+    def _finish_installation(self, handle, *, complete):
+        with self._lock:
+            entry = self._find(handle)
+            if entry is None:
+                raise RuntimeError("Missing installation owner")
+            if complete:
+                if (entry.state is not ProtocolState.COMMITTING
+                        or entry.status is not OperationState.COMMITTING):
+                    raise RuntimeError("Invalid installation transition")
+                entry.state = ProtocolState.ESTABLISHED
+                entry.status = OperationState.TERMINAL
+                del self._entries[handle.context.replay_key]
+            else:
+                entry.staged = None
+                entry.ticket = None
+                entry.state = ProtocolState.RECOVERY_REQUIRED
+                entry.status = OperationState.RECOVERY_REQUIRED
 
     def snapshot(self, handle):
         with self._lock:

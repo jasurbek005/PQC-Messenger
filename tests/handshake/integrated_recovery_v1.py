@@ -168,6 +168,14 @@ class RecoveryStore(ActivationStore):
             db, binding
         )
 
+        return self.classify_snapshot(
+            binding, reported_durable, row, replay, sessions, records,
+            self.current_trust(db, binding)
+        )
+
+    @staticmethod
+    def classify_snapshot(binding, reported_durable, row, replay, sessions, records, trusted):
+        """Classify an exact intent and replay pair with records from the same snapshot."""
         absent = (
             not sessions
             and all(
@@ -287,7 +295,7 @@ class RecoveryStore(ActivationStore):
         if session[6] != "ACTIVE":
             return "POLICY_BLOCKED"
 
-        if not self.current_trust(db, binding):
+        if not trusted:
             return "POLICY_BLOCKED"
 
         return "COMPLETE"

@@ -326,6 +326,43 @@ class ManagedConnection:
             transaction.commit()
             return "DURABLE"
 
+    def reconcile(self, binding, *, authority, reported_durable=False):
+        """Inspect one stable snapshot without changing installation state."""
+        return self._recover_session("inspect", binding, authority, reported_durable)
+
+    def fence_recovery(self, binding, *, authority):
+        """Invalidate an interrupted writer before attempting an abort."""
+        return self._recover_session("fence", binding, authority, False)
+
+    def finalize_abort(self, binding, *, authority, reported_durable=False):
+        """Only abort an absent installation after its writer has been fenced."""
+        return self._recover_session("abort", binding, authority, reported_durable)
+
+    def _recover_session(self, action, binding, authority, reported):
+        from integrated_managed_recovery_v1 import canonical_binding
+        self._require_context()
+        if authority is not self.__authority:
+            raise OwnershipInvalid("Recovery authority mismatch")
+        if type(reported) is not bool:
+            raise ValueError("Expected boolean reported_durable")
+        item = canonical_binding(binding)
+        with self.__mutex:
+            txn = self.begin_write()
+            try:
+                result = self.__owner._recover_session(
+                    self, self.__token, txn, action, item, reported, authority=authority
+                )
+            except BaseException:
+                txn.rollback()
+                raise
+            txn.commit()
+            return result
+
+    def _recover_session_sql(self, action, binding, reported):
+        from integrated_managed_recovery_v1 import recover_in_transaction
+        verify_main_schema(self.__connection, require_sessions=True)
+        return recover_in_transaction(self.__connection, action, binding, reported)
+
     def _install_session_sql(self, request):
         from integrated_managed_install_v1 import install_in_transaction
         verify_main_schema(self.__connection, require_sessions=True)

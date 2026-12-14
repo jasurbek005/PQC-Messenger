@@ -839,6 +839,18 @@ class DatabaseOwnership:
             self.__transaction_transition = False
 
     @_serialized
+    def _recover_session(self, connection, token, transaction, action, binding, reported):
+        key = self._require_write_binding(connection, token, transaction, draining=False)
+        self.__transaction_transition = True
+        try:
+            self._owner.require_operation(
+                self.__transaction_tokens[key], authority=self.__owner_authority
+            )
+            return connection._recover_session_sql(action, binding, reported)
+        finally:
+            self.__transaction_transition = False
+
+    @_serialized
     def _install_session(self, connection, token, transaction, request):
         key = self._require_write_binding(connection, token, transaction, draining=False)
         self.__transaction_transition = True

@@ -39,6 +39,7 @@ class _Entry:
     status: OperationState = OperationState.IDLE
     ticket: OperationTicket | None = None
     staged: tuple | None = None
+    recovery: tuple | None = None
 
 
 class ContextRegistry:
@@ -463,7 +464,7 @@ class ContextRegistry:
                 entry.state = ProtocolState.COMMITTING
                 entry.status = OperationState.COMMITTING
 
-    def _finish_installation(self, handle, *, complete):
+    def _finish_installation(self, handle, *, complete, recovery=None):
         with self._lock:
             entry = self._find(handle)
             if entry is None:
@@ -478,8 +479,31 @@ class ContextRegistry:
             else:
                 entry.staged = None
                 entry.ticket = None
+                entry.recovery = recovery
                 entry.state = ProtocolState.RECOVERY_REQUIRED
                 entry.status = OperationState.RECOVERY_REQUIRED
+
+    def _recovery_record(self, handle):
+        with self._lock:
+            entry = self._find(handle)
+            if (entry is None or entry.state is not ProtocolState.RECOVERY_REQUIRED
+                    or entry.status is not OperationState.RECOVERY_REQUIRED
+                    or entry.ticket is not None or entry.staged is not None):
+                return None
+            return entry.recovery
+
+    def _retire_recovered(self, handle, record, outcome):
+        with self._lock:
+            entry = self._find(handle)
+            if (entry is None or record is None or entry.recovery is not record
+                    or entry.state is not ProtocolState.RECOVERY_REQUIRED
+                    or entry.status is not OperationState.RECOVERY_REQUIRED
+                    or entry.ticket is not None or entry.staged is not None
+                    or outcome not in (ProtocolState.ESTABLISHED, ProtocolState.ABORTED)):
+                raise RuntimeError("Recovery ownership changed")
+            entry.state = outcome
+            entry.status = OperationState.TERMINAL
+            del self._entries[handle.context.replay_key]
 
     def snapshot(self, handle):
         with self._lock:

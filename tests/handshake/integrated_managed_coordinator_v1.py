@@ -86,12 +86,31 @@ class ManagedCoordinatorStore(InitiatorAdmissionStore, ResponderM3AdmissionStore
                 raise RuntimeError("New installation fence unavailable")
         return "PREPARED"
 
-    def _install_and_check(self, item, wrapped, now, deadline, frames):
+    def _install_once(self, item, wrapped, now, deadline, frames):
         result = self.__connection.install_session(
             item, 1, wrapped, now, deadline, authority=self.__authority, **frames
         )
-        if result != "DURABLE":
-            return False
+        return result
+
+    def _inspect_installation(self, item, reported):
         return self.__connection.reconcile(
-            item, authority=self.__authority, reported_durable=True
-        ) == "COMPLETE"
+            item, authority=self.__authority, reported_durable=reported
+        )
+
+    def _recover_installation(self, item, reported):
+        # Never downgrade a reported durable result or fence a conflicting snapshot.
+        result = self._inspect_installation(item, reported)
+        if reported:
+            return result
+        if result == "WRITER_UNFENCED":
+            fenced = self.__connection.fence_recovery(item, authority=self.__authority)
+            if fenced not in ("FENCED", "ALREADY_FENCED", "ALREADY_COMMITTED", "ALREADY_ABORTED"):
+                return "CONFLICT"
+            result = self._inspect_installation(item, False)
+        if result == "ABSENT":
+            # finalize_abort checks the records again in the same transaction as both updates.
+            outcome = self.__connection.finalize_abort(item, authority=self.__authority)
+            if outcome not in ("ABORTED", "ALREADY_ABORTED"):
+                return "CONFLICT"
+            result = self._inspect_installation(item, False)
+        return result

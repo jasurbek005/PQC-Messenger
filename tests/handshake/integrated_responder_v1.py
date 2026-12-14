@@ -832,6 +832,13 @@ class ResponderCoordinator:
         with self._lock:
             return finish(self, handle, Role.RESPONDER, None)
 
+    def recover(self, handle):
+        """Reconcile a live coordinator's interrupted installation under its lock."""
+        from integrated_coordinator_finish_v1 import recover
+        from integrated_v1 import Role
+        with self._lock:
+            return recover(self, handle, Role.RESPONDER)
+
     def recovery_binding(self, handle):
         """Return the non-secret binding retained for an unresolved installation."""
         with self._lock:

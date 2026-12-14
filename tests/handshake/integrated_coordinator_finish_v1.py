@@ -81,6 +81,7 @@ def finish(owner, handle, role, frame):
     if now >= deadline:
         return "EXPIRED"
     owner._registry._check_candidate(handle, candidate, ticket, now)
+    reported = False
     owner._installations[key] = item
     try:
         result = store._prepare_writer(item)
@@ -94,18 +95,56 @@ def finish(owner, handle, role, frame):
             del staged[key]
             del owner._abort_bindings[key]
             del candidate, keys
-            complete = store._install_and_check(item, wrapped, now, deadline, frames)
+            result = store._install_once(item, wrapped, now, deadline, frames)
+            reported = result == "DURABLE"
+            complete = reported and store._inspect_installation(item, True) == "COMPLETE"
             complete = complete and owner._now() < deadline
         if complete:
             owner._registry._finish_installation(handle, complete=True)
             del owner._installations[key]
             return "ESTABLISHED"
-    except BaseException:
-        staged.pop(key, None)
-        owner._abort_bindings.pop(key, None)
-        owner._registry._finish_installation(handle, complete=False)
-        raise
-    staged.pop(key, None)
-    owner._abort_bindings.pop(key, None)
-    owner._registry._finish_installation(handle, complete=False)
+    finally:
+        if key in owner._installations:
+            staged.pop(key, None)
+            owner._abort_bindings.pop(key, None)
+            owner._registry._finish_installation(
+                handle, complete=False, recovery=(store, item, reported, operation, deadline)
+            )
     return "RECOVERY_REQUIRED"
+
+
+def recover(owner, handle, role):
+    """Resolve only a retained local attempt. Never recreate a session or reset counters."""
+    if owner._blocked:
+        return "COORDINATOR_BLOCKED"
+    registry = owner._registry
+    snapshot = registry.snapshot(handle)
+    if snapshot is None:
+        return "NOT_FOUND"
+    record = registry._recovery_record(handle)
+    if record is None:
+        return "INVALID_STATE"
+    store, item, reported, operation, deadline = record
+    ctx = handle.context
+    key = ctx.replay_key
+    staged = owner._m3_candidates if role is Role.INITIATOR else owner._m4_candidates
+    if (type(store) is not ManagedCoordinatorStore or store is not owner._store
+            or type(item) is not InstallationBinding or type(reported) is not bool
+            or owner._installations.get(key) is not item or ctx.role is not role
+            or item.context != ctx or ctx.local_identity != owner._local_identity
+            or item.generation != handle.generation or key in owner._abort_bindings
+            or key in owner._candidates or key in staged
+            or snapshot[2:] != (operation, item.revision, deadline)):
+        return "CONFLICT"
+    result = store._recover_installation(item, reported)
+    if result == "COMPLETE":
+        if owner._now() >= deadline:
+            return "EXPIRED"
+        outcome = ProtocolState.ESTABLISHED
+    elif result == "ABORTED" and not reported:
+        outcome = ProtocolState.ABORTED
+    else:
+        return result
+    registry._retire_recovered(handle, record, outcome)
+    del owner._installations[key]
+    return outcome.value

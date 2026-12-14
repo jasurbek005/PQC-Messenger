@@ -326,6 +326,25 @@ class ManagedConnection:
             transaction.commit()
             return "DURABLE"
 
+    def restart_recovery(self, local_identity, *, authority, inspect_keys=(),
+                         abort_keys=(), reported_durable=()):
+        """Inspect pending rows before admission. Only abort explicitly named keys."""
+        from integrated_restart_v1 import validate_request
+        self._require_context()
+        if authority is not self.__authority:
+            raise OwnershipInvalid("Restart authority mismatch")
+        request = validate_request(local_identity, inspect_keys, abort_keys, reported_durable)
+        with self.__mutex:
+            self._require_open()
+            return self.__owner._restart_recovery(
+                self, self.__token, ManagedWriteTransaction(self), request, authority=authority
+            )
+
+    def _restart_recovery_sql(self, request):
+        from integrated_restart_v1 import restart_in_transaction
+        verify_main_schema(self.__connection, require_sessions=True)
+        return restart_in_transaction(self.__connection, *request)
+
     def reconcile(self, binding, *, authority, reported_durable=False):
         """Inspect one stable snapshot without changing installation state."""
         return self._recover_session("inspect", binding, authority, reported_durable)

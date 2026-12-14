@@ -124,6 +124,9 @@ class DatabaseOwnership:
         self.__cleanup_resource = None
         self.__retained_connections = {}
         self.__transaction_reservations = {}
+        self.__startup_closed = False
+        self.__startup_reports = set()
+        self.__startup_transaction = None
         self.__transaction_tokens = {}
         self.__write_transactions = {}
         self.__transaction_transition = False
@@ -707,6 +710,8 @@ class DatabaseOwnership:
         if key in self.__transaction_reservations:
             raise LifecycleBusy("Connection already has a transaction reservation")
 
+        if self.__startup_transaction is None:
+            self.__startup_closed = True
         reservation = object()
         self.__transaction_reservations[key] = reservation
         return reservation
@@ -784,6 +789,42 @@ class DatabaseOwnership:
         del self.__transaction_tokens[key]
         del self.__write_transactions[key]
         del self.__transaction_reservations[key]
+
+    @_serialized
+    def _restart_recovery(self, connection, token, transaction, request):
+        """Hold ownership through verified completion, before ordinary admission."""
+        self.require_connection_operation(connection, token, authority=self.__authority)
+        if (self.__startup_closed or self.__startup_transaction is not None
+                or len(self.__retained_connections) != 1 or self.active_count != 1
+                or self.__transaction_reservations):
+            raise LifecycleBusy("Restart recovery requires an unused exclusive owner")
+        # A caller cannot withdraw a durable report by omitting it on a later call.
+        local, inspect, abort, reported = request
+        self.__startup_reports.update((local, item) for item in reported)
+        protected = frozenset(item for identity, item in self.__startup_reports if identity == local)
+        if protected & abort:
+            raise ValueError("Previously reported durable under this owner")
+        request = (local, inspect, abort, reported, protected)
+        self.__startup_transaction = transaction
+        try:
+            self._begin_write(connection, token, transaction, authority=self.__authority)
+            try:
+                key = self._require_write_binding(connection, token, transaction, draining=False)
+                self.__transaction_transition = True
+                try:
+                    self._owner.require_operation(
+                        self.__transaction_tokens[key], authority=self.__owner_authority
+                    )
+                    result = connection._restart_recovery_sql(request)
+                finally:
+                    self.__transaction_transition = False
+            except BaseException:
+                transaction.rollback()
+                raise
+            transaction.commit()
+            return result
+        finally:
+            self.__startup_transaction = None
 
     @_serialized
     def _begin_write(self, connection, token, transaction):
@@ -1051,6 +1092,8 @@ class DatabaseOwnership:
                 authority=self.__owner_authority,
             )
 
+            if self.__connection_tokens:
+                self.__startup_closed = True
             self.__connection_tokens[key] = token
 
             return token
@@ -1122,6 +1165,7 @@ class DatabaseOwnership:
             authority=self.__authority
         )
 
+        self.__startup_closed = True
         token = self._owner.begin_operation(
             kind,
             authority=self.__owner_authority,

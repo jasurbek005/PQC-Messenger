@@ -95,6 +95,71 @@ INTENT_SCHEMA = """CREATE TABLE intent (
         ))
 ) STRICT"""
 
+SESSION_SCHEMA = (
+    """CREATE TABLE session (
+    sid TEXT PRIMARY KEY
+        REFERENCES intent(sid),
+
+    replay_key BLOB UNIQUE NOT NULL
+        REFERENCES replay(replay_key),
+
+    peer BLOB NOT NULL
+        REFERENCES trust(peer),
+
+    revision INTEGER NOT NULL
+        CHECK(revision>=1),
+
+    role INTEGER NOT NULL
+        CHECK(role IN (1,2)),
+
+    th5 BLOB NOT NULL
+        CHECK(length(th5)=64),
+
+    state TEXT NOT NULL
+        CHECK(state IN ('ACTIVE','REVOKED'))
+) STRICT""",
+    """CREATE TABLE wrapped_keys (
+    sid TEXT PRIMARY KEY
+        REFERENCES session(sid),
+
+    blob BLOB NOT NULL
+        CHECK(length(blob)=94)
+) STRICT""",
+    """CREATE TABLE outgoing (
+    sid TEXT PRIMARY KEY
+        REFERENCES session(sid),
+
+    next_counter INTEGER NOT NULL
+        CHECK(next_counter>=0)
+) STRICT""",
+    """CREATE TABLE incoming (
+    sid TEXT PRIMARY KEY
+        REFERENCES session(sid),
+
+    last_counter INTEGER
+        CHECK(last_counter>=0)
+) STRICT""",
+    """CREATE TABLE completion (
+    sid TEXT PRIMARY KEY
+        REFERENCES session(sid),
+
+    m3 BLOB NOT NULL
+        CHECK(length(m3)=76),
+
+    m4 BLOB NOT NULL
+        CHECK(length(m4)=76),
+
+    expires_ms INTEGER NOT NULL
+        CHECK(expires_ms>=1)
+) STRICT""",
+    """CREATE INDEX session_peer_state
+ON session(peer,state)""",
+)
+_SESSION_TABLES = ("session", "wrapped_keys", "outgoing", "incoming", "completion")
+_SESSION_KEYS = frozenset(("table", name) for name in _SESSION_TABLES) | {
+    ("index", "session_peer_state")
+}
+
 _EXPECTED_OBJECT_KEYS = frozenset(
     {
         ("table", "trust"),
@@ -141,7 +206,7 @@ def _collect_schema_snapshot(connection):
     }
 
     tables = {}
-    for table_name in ("trust", "replay", "intent"):
+    for table_name in ("trust", "replay", "intent", *_SESSION_TABLES):
         if ("table", table_name) not in objects:
             continue
         columns = tuple(
@@ -188,7 +253,7 @@ def _build_reference_snapshot():
     ref = sqlite3.connect(":memory:", isolation_level=None)
     try:
         _fetch_all(ref, "PRAGMA foreign_keys=ON")
-        for statement in (*REFERENCE_SCHEMA_STATEMENTS, INTENT_SCHEMA):
+        for statement in (*REFERENCE_SCHEMA_STATEMENTS, INTENT_SCHEMA, *SESSION_SCHEMA):
             _fetch_all(ref, statement)
         return _collect_schema_snapshot(ref)
     finally:
@@ -198,7 +263,7 @@ def _build_reference_snapshot():
 _REFERENCE_OBJECTS, _REFERENCE_TABLES = _build_reference_snapshot()
 
 
-def verify_main_schema(connection):
+def verify_main_schema(connection, *, require_sessions=False):
     """Verify main schema against the pinned reference schema in an active transaction."""
     if not connection.in_transaction:
         raise SchemaVerificationError(
@@ -221,6 +286,8 @@ def verify_main_schema(connection):
     expected_keys = _EXPECTED_OBJECT_KEYS
     if has_intent:
         expected_keys = expected_keys | {("table", "intent")}
+    if require_sessions or actual_keys & _SESSION_KEYS:
+        expected_keys = expected_keys | _SESSION_KEYS | {("table", "intent")}
     unexpected = sorted(actual_keys - expected_keys)
     if unexpected:
         obj_type, obj_name = unexpected[0]
@@ -250,7 +317,7 @@ def verify_main_schema(connection):
                 "Stored schema definition does not match pinned reference",
             )
 
-    for table_name in (("trust", "replay", "intent") if has_intent else ("trust", "replay")):
+    for table_name in sorted(name for kind, name in expected_keys if kind == "table"):
         expected_meta = _REFERENCE_TABLES[table_name]
         actual_meta = actual_tables[table_name]
         if actual_meta["table_list"] != expected_meta["table_list"]:
@@ -282,7 +349,7 @@ def verify_main_schema(connection):
     return has_intent
 
 
-def initialize_main_schema(connection, journal_mode, *, with_intent=False):
+def initialize_main_schema(connection, journal_mode, *, with_intent=False, with_sessions=False):
     """Prepare the pinned schema inside a caller-owned write transaction."""
     if not connection.in_transaction:
         raise SchemaVerificationError("TRANSACTION_REQUIRED", "main", "No active transaction")
@@ -292,6 +359,7 @@ def initialize_main_schema(connection, journal_mode, *, with_intent=False):
         actual = _fetch_all(connection, f"PRAGMA main.{pragma}")
         if actual != [(expected,)]:
             raise SchemaVerificationError("CONFIGURATION_MISMATCH", pragma, f"Expected {expected}")
+    changed = False
     try:
         has_intent = verify_main_schema(connection)
     except SchemaVerificationError as exc:
@@ -299,12 +367,17 @@ def initialize_main_schema(connection, journal_mode, *, with_intent=False):
             raise
         for statement in REFERENCE_SCHEMA_STATEMENTS:
             _fetch_all(connection, statement)
-    else:
-        if not with_intent or has_intent:
-            return False
-
-    if with_intent:
+        has_intent = False
+        changed = True
+    if (with_intent or with_sessions) and not has_intent:
         _fetch_all(connection, INTENT_SCHEMA)
-    if not verify_main_schema(connection) and with_intent:
+        changed = True
+    if with_sessions and not _fetch_all(
+        connection, "SELECT 1 FROM main.sqlite_schema WHERE name='session'"
+    ):
+        for statement in SESSION_SCHEMA:
+            _fetch_all(connection, statement)
+        changed = True
+    if not verify_main_schema(connection, require_sessions=with_sessions) and with_intent:
         raise SchemaVerificationError("PARTIAL_SCHEMA", "intent", "Missing intent table")
-    return True
+    return changed

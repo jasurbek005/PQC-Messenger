@@ -269,20 +269,20 @@ class ManagedConnection:
         with self.__mutex:
             self._require_open()
 
-    def initialize_schema(self, *, authority, journal_mode, with_intent=False):
+    def initialize_schema(self, *, authority, journal_mode, with_intent=False, with_sessions=False):
         """Return True for creation or False for a verified match, after commit."""
         self._require_context()
         if authority is not self.__authority:
             raise OwnershipInvalid("Schema initialization authority mismatch")
-        if type(with_intent) is not bool:
-            raise ValueError("Expected boolean with_intent")
+        if type(with_intent) is not bool or type(with_sessions) is not bool:
+            raise ValueError("Expected boolean schema options")
         if type(journal_mode) is not str or journal_mode not in ("DELETE", "WAL"):
             raise ValueError("Expected journal mode DELETE or WAL")
         with self.__mutex:
             transaction = self.begin_write()
             try:
                 created = self.__owner._initialize_schema(
-                    self, self.__token, transaction, journal_mode, with_intent,
+                    self, self.__token, transaction, journal_mode, with_intent, with_sessions,
                     authority=authority
                 )
             except BaseException:
@@ -292,8 +292,44 @@ class ManagedConnection:
             transaction.commit()
             return created
 
-    def _initialize_schema_sql(self, journal_mode, with_intent):
-        return initialize_main_schema(self.__connection, journal_mode, with_intent=with_intent)
+    def _initialize_schema_sql(self, journal_mode, with_intent, with_sessions):
+        return initialize_main_schema(
+            self.__connection, journal_mode, with_intent=with_intent, with_sessions=with_sessions
+        )
+
+    def install_session(self, binding, fence, wrapped, now_ms, deadline_ms, *,
+                        authority, m3=None, m4=None):
+        """Commit synthetic session data using an already committed fence.
+
+        DURABLE is a persistence result only. Reconcile before publication.
+        """
+        from integrated_managed_install_v1 import validate_install
+        self._require_context()
+        if authority is not self.__authority:
+            raise OwnershipInvalid("Installation authority mismatch")
+        request = validate_install(binding, fence, wrapped, now_ms, deadline_ms, m3, m4)
+        with self.__mutex:
+            self._require_open()
+            if request is None:
+                return "EXPIRED"
+            transaction = self.begin_write()
+            try:
+                outcome = self.__owner._install_session(
+                    self, self.__token, transaction, request, authority=authority
+                )
+            except BaseException:
+                transaction.rollback()
+                raise
+            if outcome is not None:
+                transaction.rollback()
+                return outcome
+            transaction.commit()
+            return "DURABLE"
+
+    def _install_session_sql(self, request):
+        from integrated_managed_install_v1 import install_in_transaction
+        verify_main_schema(self.__connection, require_sessions=True)
+        return install_in_transaction(self.__connection, *request)
 
     def begin_write(self):
         self._require_context()
@@ -557,8 +593,20 @@ class ManagedConnection:
 
     def _update_trust_sql(self, peer, *, restore):
         row = self._trust_snapshot_sql(peer)
+        db = self.__connection
+        with closing(db.execute(
+            "SELECT 1 FROM main.sqlite_schema WHERE name='session' COLLATE NOCASE"
+        )) as cursor:
+            sessions = cursor.fetchone() is not None
+        if sessions:
+            verify_main_schema(db, require_sessions=True)
         result = update_trust(self.__connection, peer, row, restore=restore, max_revision=2**63 - 1)
-        if not self.__connection.in_transaction:
+        if sessions and not restore:
+            db.execute(
+                "UPDATE main.session SET state='REVOKED' WHERE peer=? AND state='ACTIVE'",
+                (peer,),
+            ).close()
+        if not db.in_transaction:
             raise ManagedConnectionError("SQLite transaction ended during trust update")
         return result
 

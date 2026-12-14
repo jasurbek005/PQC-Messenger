@@ -827,14 +827,26 @@ class DatabaseOwnership:
         return key
 
     @_serialized
-    def _initialize_schema(self, connection, token, transaction, journal_mode, with_intent):
+    def _initialize_schema(self, connection, token, transaction, journal_mode, with_intent, with_sessions):
         key = self._require_write_binding(connection, token, transaction, draining=False)
         self.__transaction_transition = True
         try:
             self._owner.require_operation(
                 self.__transaction_tokens[key], authority=self.__owner_authority
             )
-            return connection._initialize_schema_sql(journal_mode, with_intent)
+            return connection._initialize_schema_sql(journal_mode, with_intent, with_sessions)
+        finally:
+            self.__transaction_transition = False
+
+    @_serialized
+    def _install_session(self, connection, token, transaction, request):
+        key = self._require_write_binding(connection, token, transaction, draining=False)
+        self.__transaction_transition = True
+        try:
+            self._owner.require_operation(
+                self.__transaction_tokens[key], authority=self.__owner_authority
+            )
+            return connection._install_session_sql(request)
         finally:
             self.__transaction_transition = False
 

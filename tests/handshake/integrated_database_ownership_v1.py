@@ -839,6 +839,21 @@ class DatabaseOwnership:
             self.__transaction_transition = False
 
     @_serialized
+    def _coordinator_check(self, connection, token, transaction, context, revision, retiring):
+        key = self._require_write_binding(connection, token, transaction, draining=False)
+        if context is not None:
+            context = self._canonical_replay_context(context)
+            require_revision(revision)
+        self.__transaction_transition = True
+        try:
+            self._owner.require_operation(
+                self.__transaction_tokens[key], authority=self.__owner_authority
+            )
+            return connection._coordinator_check_sql(context, revision, retiring)
+        finally:
+            self.__transaction_transition = False
+
+    @_serialized
     def _recover_session(self, connection, token, transaction, action, binding, reported):
         key = self._require_write_binding(connection, token, transaction, draining=False)
         self.__transaction_transition = True

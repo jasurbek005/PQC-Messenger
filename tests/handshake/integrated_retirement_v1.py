@@ -31,44 +31,9 @@ class RetirementRegistry(ContextRegistry):
 
             context = entry.handle.context
 
-            with store.writer() as db:
-
-                replay = db.execute(
-                    """SELECT role,local_identity,peer,
-                              handshake_id,revision,state
-                       FROM replay WHERE replay_key=?""",
-                    (context.replay_key,)
-                ).fetchone()
-
-                expected = (
-                    int(context.role),
-                    context.local_identity,
-                    context.peer_identity,
-                    context.handshake_id,
-                    entry.revision,
-                    "ABORTED"
-                )
-
-                if replay != expected:
-                    return "NOT_DURABLY_ABORTED"
-
-                intent = db.execute(
-                    """SELECT 1 FROM intent
-                       WHERE replay_key=?""",
-                    (context.replay_key,)
-                ).fetchone()
-
-                if intent is not None:
-                    return "INTENT_EXISTS"
-
-                session = db.execute(
-                    """SELECT 1 FROM session
-                       WHERE replay_key=?""",
-                    (context.replay_key,)
-                ).fetchone()
-
-                if session is not None:
-                    return "SESSION_EXISTS"
+            result = store._inspect_retirement(context, entry.revision)
+            if result != "RETIRABLE":
+                return result
 
             del self._entries[context.replay_key]
 

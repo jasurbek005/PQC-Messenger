@@ -358,6 +358,47 @@ class ManagedConnection:
             txn.commit()
             return result
 
+    def _begin_coordinator_write(self, *, authority):
+        self._require_context()
+        if authority is not self.__authority:
+            raise OwnershipInvalid("Coordinator authority mismatch")
+        return self.begin_write()
+
+    def _coordinator_check(self, txn, context, revision, retiring, *, authority):
+        self._require_context()
+        with self.__mutex:
+            self._require_open()
+            return self.__owner._coordinator_check(
+                self, self.__token, txn, context, revision, retiring, authority=authority
+            )
+
+    def _coordinator_check_sql(self, context, revision, retiring):
+        db = self.__connection
+        verify_main_schema(db, require_sessions=True)
+        if context is None:
+            return None
+
+        def one(sql, value):
+            with closing(db.execute(sql, (value,))) as cursor:
+                return cursor.fetchone()
+
+        if not retiring and one("SELECT revision,trusted,exhausted FROM main.trust WHERE peer=?",
+               context.peer_identity) != (revision, 1, 0):
+            return "UNTRUSTED"
+        key = context.replay_key
+        if one("""SELECT role,local_identity,peer,handshake_id,revision,state
+                  FROM main.replay WHERE replay_key=?""", key) != (
+            int(context.role), context.local_identity, context.peer_identity,
+            context.handshake_id, revision,
+            "ABORTED" if retiring else "RESERVED"
+        ):
+            return "NOT_DURABLY_ABORTED" if retiring else "INVALID_RESERVATION"
+        if one("SELECT 1 FROM main.intent WHERE replay_key=?", key):
+            return "INTENT_EXISTS"
+        if one("SELECT 1 FROM main.session WHERE replay_key=?", key):
+            return "SESSION_EXISTS"
+        return "RETIRABLE" if retiring else "PREREQUISITES_MET"
+
     def _recover_session_sql(self, action, binding, reported):
         from integrated_managed_recovery_v1 import recover_in_transaction
         verify_main_schema(self.__connection, require_sessions=True)
@@ -481,6 +522,16 @@ class ManagedConnection:
             )) as cursor:
                 if cursor.fetchone() is not None:
                     return "RECOVERY_REQUIRED"
+            with closing(db.execute(
+                "SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='session'"
+            )) as cursor:
+                sessions = cursor.fetchone() is not None
+            if sessions:
+                with closing(db.execute(
+                    "SELECT 1 FROM main.session WHERE replay_key=?", (key,)
+                )) as cursor:
+                    if cursor.fetchone() is not None:
+                        return "CONFLICT"
         if row[5] == "ABORTED":
             return "ALREADY_ABORTED"
         if row[5] != "RESERVED":

@@ -155,6 +155,9 @@ class ResponderAdmissionStore(AdmissionStore):
         except ValueError:
             return "INVALID_FRAME"
 
+        return self._inspect_reservation(context, revision, deadline_ms, clock)
+
+    def _inspect_reservation(self, context, revision, deadline_ms, clock):
         with self.writer() as db:
 
             trust = db.execute(

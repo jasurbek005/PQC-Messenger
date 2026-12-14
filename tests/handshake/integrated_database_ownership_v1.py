@@ -859,6 +859,13 @@ class DatabaseOwnership:
             return connection._reserve_replay_sql(canonical, revision)
 
     @_serialized
+    def _abort_reservation(self, connection, token, transaction, context, revision):
+        canonical = self._canonical_replay_context(context)
+        require_revision(revision)
+        with self._verified_schema_scope(connection, token, transaction):
+            return connection._abort_reservation_sql(canonical, revision)
+
+    @_serialized
     def _replay_state(self, connection, token, transaction, context):
         key = self._canonical_replay_context(context).replay_key
         with self._verified_schema_scope(connection, token, transaction):

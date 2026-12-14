@@ -9,6 +9,7 @@ or automatic orphan recovery.
 Cooperating-caller API boundary, not a Python sandbox.
 """
 
+from contextlib import closing
 import os
 import sqlite3
 import threading
@@ -60,6 +61,13 @@ class ManagedWriteTransaction:
     def reserve(self, context, revision):
         """Reserve this handshake provisionally until the transaction commits."""
         return self.__connection._reserve_replay(self, context, revision)
+
+    def abort_reservation(self, context, revision):
+        """Abort a pre-intent reservation after worker ownership is resolved.
+
+        Only for the base trust/replay schema. Results are provisional until commit.
+        """
+        return self.__connection._abort_reservation(self, context, revision)
 
     def pending_count(self):
         """Count replay records awaiting completion in this transaction."""
@@ -285,6 +293,49 @@ class ManagedConnection:
                 self, self.__token, transaction, authority=self.__authority
             )
             return transaction
+
+    def _abort_reservation(self, transaction, context, revision):
+        self._require_context()
+        with self.__mutex:
+            self._require_open()
+            return self.__owner._abort_reservation(
+                self, self.__token, transaction, context, revision, authority=self.__authority
+            )
+
+    def _abort_reservation_sql(self, context, revision):
+        db = self.__connection
+        key = context.replay_key
+        expected = (int(context.role), context.local_identity, context.peer_identity,
+                    context.handshake_id, revision)
+        # The pinned base schema excludes coordinator tables. Never skip
+        # intent/session checks if the schema policy is expanded later.
+        with closing(db.execute(
+            "SELECT 1 FROM main.sqlite_schema WHERE name COLLATE NOCASE IN ('intent','session')"
+        )) as cursor:
+            if cursor.fetchone() is not None:
+                raise ManagedConnectionError("Coordinator schema requires fenced abort")
+        with closing(db.execute(
+            """SELECT role, local_identity, peer, handshake_id, revision, state
+               FROM main.replay WHERE replay_key=?""", (key,)
+        )) as cursor:
+            row = cursor.fetchone()
+        if row is None:
+            return "NOT_FOUND"
+        if row[:5] != expected:
+            return "CONFLICT"
+        if row[5] == "ABORTED":
+            return "ALREADY_ABORTED"
+        if row[5] != "RESERVED":
+            return "BLOCKED"
+        with closing(db.execute(
+            """UPDATE main.replay SET state='ABORTED'
+               WHERE replay_key=? AND role=? AND local_identity=? AND peer=?
+                 AND handshake_id=? AND revision=? AND state='RESERVED'""",
+            (key, *expected),
+        )) as cursor:
+            if cursor.rowcount != 1 or not db.in_transaction:
+                raise ManagedConnectionError("Replay abort transition failed")
+        return "ABORTED"
 
     def _reserve_replay(self, transaction, context, revision):
         self._require_context()

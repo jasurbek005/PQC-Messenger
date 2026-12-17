@@ -184,6 +184,15 @@ internal class IdentityVault(
         check(snapshot(expected.contact) == expected)
     }
 
+    // Decision only. Do not suspend, reenter the vault, or publish to a socket here.
+    internal fun withCurrent(expected: Pin, decide: () -> Unit) {
+        access { local, entries ->
+            val entry = checkNotNull(entries[expected.contact])
+            check(entry.trusted && pin(expected.contact, local, entry) == expected)
+            decide()
+        }
+    }
+
     private fun participants(expected: Pin) = access { local, entries ->
         val entry = checkNotNull(entries[expected.contact])
         check(entry.trusted && pin(expected.contact, local, entry) == expected)

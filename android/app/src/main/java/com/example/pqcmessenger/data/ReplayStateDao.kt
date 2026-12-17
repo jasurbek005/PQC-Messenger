@@ -8,6 +8,10 @@ import androidx.room.Transaction
 
 @Dao
 interface ReplayStateDao {
+    // Synchronous insert for the verified M1 callback on a worker thread.
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    fun claimHandshake(state: ReplayStateEntity): Long
+
 
     @Transaction
     suspend fun acceptCounter(

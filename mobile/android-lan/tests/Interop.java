@@ -1,4 +1,5 @@
 package com.example.pqcmessenger.lan;
+import com.example.pqcmessenger.wire.HostPacket;
 
 import java.io.*;
 import java.security.GeneralSecurityException;

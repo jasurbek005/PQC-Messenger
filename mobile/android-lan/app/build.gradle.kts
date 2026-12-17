@@ -1,5 +1,6 @@
 plugins { id("com.android.application") }
 android {
+    sourceSets.getByName("main").java.srcDir(rootProject.file("../../shared/pqcm/src/main/java"))
     namespace = "com.example.pqcmessenger.lan"
     compileSdk = 34
     defaultConfig {

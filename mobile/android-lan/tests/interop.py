@@ -21,7 +21,22 @@ def main():
         compiler = (["java", "-jar", os.environ["ECJ_JAR"], "-8", "-proc:none"]
                     if "ECJ_JAR" in os.environ else ["javac"])
         subprocess.run(compiler + ["-encoding", "UTF-8", "-d", classes, str(src / "Confirmation.java"),
-                       str(src / "HostPacket.java"), str(Path(__file__).with_name("Interop.java"))], check=True)
+                       str(root / "shared/pqcm/src/main/java/com/example/pqcmessenger/wire/HostPacket.java"), str(Path(__file__).with_name("Interop.java"))], check=True)
+        target = "com.example.pqcmessenger.lan.Interop"
+        classpath = classes
+        language = "Java"
+        if "--kotlin" in sys.argv:
+            language = "Kotlin"
+            kt = root / "android/app/src/main/java/com/example/pqcmessenger/crypto"
+            files = ["PqcmV1", "SecurePacketCodec", "SecureMessageProcessor",
+                     "SessionEncryption", "HkdfSha256", "ReplayProtector"]
+            jar = str(Path(classes) / "interop.jar")
+            subprocess.run(["kotlinc", "-classpath", classes, "-jvm-target", "1.8",
+                            *(str(kt / (name + ".kt")) for name in files),
+                            str(Path(__file__).with_name("KotlinInterop.kt")),
+                            "-include-runtime", "-d", jar], check=True)
+            classpath = os.pathsep.join([classes, jar])
+            target = "com.example.pqcmessenger.lan.KotlinInteropKt"
         for mode in ("WAL", "DELETE"):
             with patch.object(m2, "confirmation_keys", wraps=m2.confirmation_keys) as extract, \
                     patch.object(m4, "application_keys", wraps=m4.application_keys) as derive, \
@@ -33,7 +48,7 @@ def main():
                 values = (extract.call_args.args[0], *derive.call_args.args[:4],
                           frame, body, reply, maximum)
                 wire = b"".join(struct.pack(">I", len(v)) + v for v in values)
-                result = subprocess.run(["java", "-cp", classes, "com.example.pqcmessenger.lan.Interop"],
+                result = subprocess.run(["java", "-cp", classpath, target],
                                         input=wire, stdout=subprocess.PIPE, check=True, timeout=25).stdout
                 first = HEADER.size + 16 + len(reply)
                 for packet, expected in ((result[:first], reply), (result[first:], maximum)):
@@ -47,7 +62,7 @@ def main():
                     raise AssertionError("Replay")
                 if db.execute("SELECT last_counter FROM incoming").fetchone() != (2,):
                     raise AssertionError("Wrong stored counter")
-                print(mode, "M1-M4 confirmation + Python ↔ Java PQCM + tamper/replay + 64KiB PASS")
+                print(mode, f"M1-M4 confirmation + Python ↔ {language} PQCM + tamper/replay + 64KiB PASS")
 
 
 if __name__ == "__main__":

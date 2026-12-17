@@ -28,7 +28,8 @@ public final class RelaySmoke extends WebSocketListener {
         int w=image.getWidth(), h=image.getHeight();
         int[] pixels=image.getRGB(0,0,w,h,null,0,w);
         String code=new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(
-                new RGBLuminanceSource(w,h,pixels)))).getText();
+                new RGBLuminanceSource(w,h,pixels))),
+                java.util.Collections.singletonMap(DecodeHintType.PURE_BARCODE, Boolean.TRUE)).getText();
         RelaySmoke a=new RelaySmoke(), b=new RelaySmoke(), extra=new RelaySmoke(), bad=new RelaySmoke();
         String[] p=code.split("\\|");
         p[3]="ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";

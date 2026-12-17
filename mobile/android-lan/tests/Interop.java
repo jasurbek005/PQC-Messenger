@@ -27,6 +27,9 @@ public final class Interop {
             v[i]=new byte[n];in.readFully(v[i]);
         }
         Confirmation k=verify(v);
+        check(Arrays.equals(v[2], Confirmation.makeM2(v[0],v[1],Arrays.copyOf(v[2],4569))));
+        check(Arrays.equals(v[3], Confirmation.makeM3(v[0],v[1],v[2])));
+        check(Arrays.equals(v[4], Confirmation.makeM4(v[0],v[1],v[2],v[3])));
         for(int i=0;i<5;i++){
             for(int offset:new int[]{0,13,v[i].length-1}){
                 v[i][offset]^=1;reject(()->verify(v));v[i][offset]^=1;

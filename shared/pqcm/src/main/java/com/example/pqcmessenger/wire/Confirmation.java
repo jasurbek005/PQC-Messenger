@@ -53,25 +53,62 @@ public final class Confirmation implements AutoCloseable {
         closed=true; Arrays.fill(i2r,(byte)0); Arrays.fill(r2i,(byte)0);
     }
     public Confirmation(byte[] shared,byte[] m1,byte[] m2,byte[] m3,byte[] m4)throws GeneralSecurityException{
+        byte[][] result=chain(shared,m1,m2,m3,m4,5);
+        sid=result[0]; i2r=result[1]; r2i=result[2];
+    }
+
+    public static byte[] makeM2(byte[] shared,byte[] m1,byte[] signedPrefix)throws GeneralSecurityException{
+        check(signedPrefix.length==4569);
+        return chain(shared,m1,Arrays.copyOf(signedPrefix,LENGTH[2]),null,null,2)[0];
+    }
+    public static byte[] makeM3(byte[] shared,byte[] m1,byte[] m2)throws GeneralSecurityException{
+        return chain(shared,m1,m2,null,null,3)[0];
+    }
+    public static byte[] makeM4(byte[] shared,byte[] m1,byte[] m2,byte[] m3)throws GeneralSecurityException{
+        return chain(shared,m1,m2,m3,null,4)[0];
+    }
+    private static byte[] prefix(int kind,byte[] id){
+        return ByteBuffer.allocate(44).putInt(0x50514348).put((byte)1).put((byte)kind)
+                .putShort((short)1).putInt(LENGTH[kind]-12).put(id).array();
+    }
+    private static byte[] tag(byte[] prk,int id,byte[] th2,byte[]... parts)throws GeneralSecurityException{
+        byte[] key=derive(prk,id,th2);
+        try{return mac(key,parts);}finally{Arrays.fill(key,(byte)0);}
+    }
+    // Construct exactly one next frame, or verify the complete chain (stage 5).
+    private static byte[][] chain(byte[] shared,byte[] m1,byte[] m2,byte[] m3,byte[] m4,int stage)
+            throws GeneralSecurityException{
         check(shared.length==32 && m1.length==LENGTH[1]);
         byte[] hid=Arrays.copyOfRange(m1,12,44);
-        frame(m1,1,hid);frame(m2,2,hid);frame(m3,3,hid);frame(m4,4,hid);
+        frame(m1,1,hid);frame(m2,2,hid);
+        if(stage>3)frame(m3,3,hid);
+        if(stage>4)frame(m4,4,hid);
         byte[] td=label("Transcript");
         byte[] th2=digest("SHA-512",td,new byte[]{2},m1,Arrays.copyOf(m2,4569));
         byte[] prk=mac(digest("SHA-256",label("ExtractSalt"),th2),shared);
         try{
-            verify(m2,mac(derive(prk,1,th2),th2));
+            byte[] r=tag(prk,1,th2,th2);
+            if(stage==2){
+                System.arraycopy(r,0,m2,4569,32);
+                return new byte[][]{m2};
+            }
+            verify(m2,r);
             byte[] th3=digest("SHA-512",td,new byte[]{3},m1,m2);
-            verify(m3,mac(derive(prk,2,th2),th3,Arrays.copyOf(m3,44)));
+            byte[] p3=prefix(3,hid), i=tag(prk,2,th2,th3,p3);
+            if(stage==3)return new byte[][]{ByteBuffer.allocate(76).put(p3).put(i).array()};
+            verify(m3,i);
             byte[] th4=digest("SHA-512",td,new byte[]{4},m1,m2,m3);
-            verify(m4,mac(derive(prk,3,th2),th4,Arrays.copyOf(m4,44)));
+            byte[] p4=prefix(4,hid), a=tag(prk,3,th2,th4,p4);
+            if(stage==4)return new byte[][]{ByteBuffer.allocate(76).put(p4).put(a).array()};
+            verify(m4,a);
             byte[] th5=digest("SHA-512",td,new byte[]{5},m1,m2,m3,m4);
-            sid=digest("SHA-256",label("SessionID"),th5);
+            byte[] sid=digest("SHA-256",label("SessionID"),th5);
             byte[] root=derive(prk,4,th2);
             try{
-                i2r=derive(root,5,th5);
-                r2i=derive(root,6,th5);
+                byte[] i2r=derive(root,5,th5);
+                byte[] r2i=derive(root,6,th5);
                 check(!MessageDigest.isEqual(i2r,r2i));
+                return new byte[][]{sid,i2r,r2i};
             }finally{Arrays.fill(root,(byte)0);}
         }finally{Arrays.fill(prk,(byte)0);}
     }

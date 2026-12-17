@@ -75,6 +75,22 @@ class HybridIdentity {
 
     private val random = SecureRandom()
 
+    // Restore only from the authenticated device vault. No private export API.
+    internal fun fromDeviceSeed(seed: ByteArray): KeyPair {
+        require(seed.size == PRIVATE_SEED_SIZE)
+        val mlSeed = seed.copyOfRange(0, 32)
+        try {
+            val ml = MLDSAPrivateKeyParameters(PARAMETERS, mlSeed)
+            val ed = Ed25519PrivateKeyParameters(seed, 32)
+            return KeyPair(
+                CompositePublicKey(ml.publicKeyParameters, ed.generatePublicKey()),
+                CompositePrivateKey(ml, ed)
+            )
+        } finally {
+            mlSeed.fill(0)
+        }
+    }
+
     fun generateKeyPair(): KeyPair {
 
         val mlGenerator = MLDSAKeyPairGenerator()

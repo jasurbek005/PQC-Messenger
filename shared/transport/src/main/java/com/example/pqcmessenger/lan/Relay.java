@@ -7,7 +7,7 @@ import java.util.concurrent.TimeUnit;
 import javax.net.ssl.*;
 import okhttp3.*;
 
-final class Relay {
+public final class Relay {
     static boolean isLan(String host) {
         if(host.equals("127.0.0.1")) return true; // adb reverse for USB demos
         String[] parts=host.split("\\.",-1);
@@ -19,8 +19,18 @@ final class Relay {
     }
 
     static WebSocket connect(String code,WebSocketListener listener) throws GeneralSecurityException {
+        return open(code,listener,"PQCL3","/chat");
+    }
+
+    public static WebSocket connectPqch(String code,WebSocketListener listener) throws GeneralSecurityException {
+        return open(code,listener,"PQCH1","/pqch");
+    }
+
+    private static WebSocket open(String code,WebSocketListener listener,String format,String path)
+            throws GeneralSecurityException {
+        if(code.length()>160) throw new IllegalArgumentException();
         String[] f=code.trim().split("\\|",-1);
-        if(f.length!=5 || !f[0].equals("PQCL3") || !isLan(f[1]) ||
+        if(f.length!=5 || !f[0].equals(format) || !isLan(f[1]) ||
            !f[2].matches("[1-9][0-9]{3,4}") || !f[3].matches("[0-9a-f]{64}") ||
            !f[4].matches("[0-9a-f]{32}")) throw new IllegalArgumentException();
         int port=Integer.parseInt(f[2]);
@@ -47,7 +57,7 @@ final class Relay {
             .proxy(java.net.Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
             .connectTimeout(8,TimeUnit.SECONDS).pingInterval(15,TimeUnit.SECONDS)
             .retryOnConnectionFailure(false).build();
-        Request request=new Request.Builder().url("wss://"+f[1]+":"+port+"/chat")
+        Request request=new Request.Builder().url("wss://"+f[1]+":"+port+path)
             .header("Authorization","Bearer "+f[4]).build();
         return client.newWebSocket(request,listener);
     }

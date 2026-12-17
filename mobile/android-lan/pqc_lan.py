@@ -35,7 +35,20 @@ def identity(folder, host):
     key.unlink()
     return ctx, pin
 
-def relay(token):
+def envelope(data):
+    if len(data) < 12 or data[4] != 1:
+        return False
+    if data[:4] == b"PQCH":
+        return (len(data) == {1:8601, 2:4601, 3:76, 4:76}.get(data[5])
+                and data[6:8] == bytes([0, 1])
+                and int.from_bytes(data[8:12], "big") == len(data)-12)
+    return (data[:4] == b"PQCM" and 67 <= len(data) <= 65602
+            and data[5] in (1, 2)
+            and int.from_bytes(data[46:50], "big") == len(data)-66)
+
+
+def relay(token, pqch=False):
+    paired = False
     peers = set()
     lock = asyncio.Lock()
     async def status():
@@ -47,21 +60,34 @@ def relay(token):
                     pass
 
     async def connect(req):
+        nonlocal paired
         if not hmac.compare_digest(req.headers.get("Authorization","").encode(),
                                    ("Bearer "+token).encode()):
             raise web.HTTPUnauthorized()
         if req.headers.get("Origin") is not None:
             raise web.HTTPForbidden()
-        ws = web.WebSocketResponse(heartbeat=20, max_msg_size=12288, compress=False)
+        ws = web.WebSocketResponse(heartbeat=20, max_msg_size=65603 if pqch else 12288, compress=False)
         async with lock:
-            if len(peers)>=2:
+            if paired or len(peers)>=2:
                 raise web.HTTPConflict()
             await ws.prepare(req)
             peers.add(ws)
+            paired = pqch and len(peers) == 2
             await status()
         print("Ulangan telefonlar",len(peers),flush=True)
         try:
             async for msg in ws:
+                if pqch:
+                    other = next((p for p in peers if p is not ws and not p.closed), None)
+                    if (not paired or other is None or msg.type != WSMsgType.BINARY
+                            or not envelope(msg.data)):
+                        await ws.close(code=1008)
+                        break
+                    try:
+                        await asyncio.wait_for(other.send_bytes(msg.data), 10)
+                    except (ConnectionError, asyncio.TimeoutError):
+                        break
+                    continue
                 if msg.type!=WSMsgType.TEXT or not msg.data.startswith("L3 ") or not msg.data[3:].strip():
                     await ws.close(code=1008)
                     break
@@ -78,7 +104,12 @@ def relay(token):
         finally:
             async with lock:
                 peers.discard(ws)
-                await status()
+                remaining = tuple(peers)
+                if not paired:
+                    await status()
+            if paired:
+                for peer in remaining:
+                    await peer.close(code=1001)
             print("Ulangan telefonlar",len(peers),flush=True)
         return ws
 
@@ -86,25 +117,29 @@ def relay(token):
         await asyncio.gather(*(p.close(code=1001) for p in tuple(peers)), return_exceptions=True)
 
     app=web.Application()
-    app.router.add_get("/chat",connect)
+    app.router.add_get("/pqch" if pqch else "/chat",connect)
     app.on_shutdown.append(shutdown)
     return app
 
-async def serve(folder,host,port):
+async def serve(folder,host,port,pqch=False):
     ctx,pin=identity(folder,host)
     token=secrets.token_hex(16)
-    runner=web.AppRunner(relay(token),access_log=None)
+    runner=web.AppRunner(relay(token,pqch),access_log=None)
     await runner.setup()
     try:
         await web.TCPSite(runner,host,port,ssl_context=ctx).start()
         qr=qrcode.QRCode(border=4, error_correction=qrcode.constants.ERROR_CORRECT_M)
-        qr.add_data(f"PQCL3|{host}|{port}|{pin}|{token}")
+        mode = "PQCH1" if pqch else "PQCL3"
+        qr.add_data(f"{mode}|{host}|{port}|{pin}|{token}")
         qr.make(fit=True)
         image=folder/"pair.png"
         qr.make_image().save(str(image))
         print(f"PQC LAN   {host}:{port}   •   2 ta telefon")
-        print("Bir xil Wi-Fi orqali birinchi telefonda ushbu QR-kodni skanerlang.")
-        print("QR-kodni ulashmang. Faqat birinchi telefon skanerlasin. Chiqish uchun Ctrl+C.")
+        if pqch:
+            print("PQCH1. Ikkala qurilma uchun bitta QR. Juftlik uzilsa serverni qayta ishga tushiring.")
+        else:
+            print("Bir xil Wi-Fi orqali birinchi telefonda ushbu QR-kodni skanerlang.")
+            print("QR-kodni ulashmang. Faqat birinchi telefon skanerlasin. Chiqish uchun Ctrl+C.")
         qr.print_ascii(invert=True, tty=False)
         print("QR rasm",image,flush=True)
         if (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")) and shutil.which("xdg-open"):
@@ -115,6 +150,7 @@ async def serve(folder,host,port):
 
 def main():
     parser=argparse.ArgumentParser()
+    parser.add_argument("--pqch", action="store_true", help="Binary PQCH1 and PQCM1 only")
     parser.add_argument("--ip")
     parser.add_argument("--port",type=int,default=8767)
     args=parser.parse_args()
@@ -123,7 +159,7 @@ def main():
         parser.error("LAN IPv4 va 1024–65535 port talab qilinadi")
     with tempfile.TemporaryDirectory(prefix="pqc-lan-") as tmp:
         try:
-            asyncio.run(serve(Path(tmp),host,args.port))
+            asyncio.run(serve(Path(tmp),host,args.port,args.pqch))
         except KeyboardInterrupt:
             print("Server yopildi.")
         except OSError as exc:

@@ -68,6 +68,11 @@ private suspend fun exercise(code: String, dir: File) = coroutineScope {
     val ap = first.confirm(a, IdentityVault.fingerprint(bob))
     val bp = second.confirm(b, IdentityVault.fingerprint(alice))
     check(first.confirm(a, ap.peer) == ap && a.trustedPeers() == listOf(ap))
+    val historyKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+    val folder = File(dir, "history")
+    fun reopen() = LanHistory(folder, a, ap) { historyKey }
+    val history = reopen()
+    check(history.load().isEmpty())
     val sa = Store()
     val sb = Store()
     val clock = { System.nanoTime() / 1000000L }
@@ -92,7 +97,13 @@ private suspend fun exercise(code: String, dir: File) = coroutineScope {
     check(!x.trySend(byteArrayOf(1)))
     val jobs = listOf(x to atA, y to atB).map { (link, inbox) ->
         launch { link.run(code, { check(ready.trySend(Unit).isSuccess) },
-            { check(inbox.trySend(it).isSuccess) }) }
+            { bytes ->
+                if (link === x) history.append(false, LanChat.receive(bytes.copyOf()))
+                check(inbox.trySend(bytes).isSuccess)
+            }, onQueued = { bytes ->
+                if (link === x && bytes.size <= LanChat.MAX_TEXT_BYTES)
+                    history.append(true, LanChat.receive(bytes))
+            }) }
     }
     try {
         repeat(2) { ready.receive() }
@@ -116,7 +127,42 @@ private suspend fun exercise(code: String, dir: File) = coroutineScope {
         jobs.joinAll()
     }
     check(!LanChat.send(x, "closed"))
+    val rows = reopen().load()
+    check(rows.filter { it.outgoing }.map { it.text } == listOf("Salom 🔐"))
+    check(rows.filterNot { it.outgoing }.map { it.text } == listOf("Javob", "🔐".repeat(1024)))
+    val file = folder.listFiles()!!.single { it.extension == "gcm" }
+    val sealed = file.readBytes()
+    check("Salom" !in sealed.decodeToString())
+    val wrong = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+    check(runCatching { LanHistory(folder, a, ap) { wrong }.load() }.isFailure)
+    val third = vault(File(dir, "third")).provision()
+    val other = a.enroll(java.util.UUID.randomUUID(), third, IdentityVault.fingerprint(third))
+    val secondHistory = LanHistory(folder, a, other) { historyKey }
+    secondHistory.append(false, "Separate")
+    val foreign = folder.listFiles()!!.single { it.extension == "gcm" && it != file }
+    file.writeBytes(foreign.readBytes())
+    check(runCatching { history.load() }.isFailure)
+    for (pos in listOf(0, 12, sealed.lastIndex)) {
+        val damaged = sealed.copyOf()
+        damaged[pos] = (damaged[pos].toInt() xor 1).toByte()
+        file.writeBytes(damaged)
+        check(runCatching { history.load() }.isFailure)
+        check(runCatching { history.append(true, "Never overwrite") }.isFailure)
+        check(file.readBytes().contentEquals(damaged))
+    }
+    file.writeBytes(sealed)
+    File(folder, file.name + ".new").writeBytes(byteArrayOf(0))
+    check(reopen().load() == rows)
+    repeat(101) { history.append(false, "row-$it") }
+    check(reopen().load().map { it.text } == (1..100).map { "row-$it" })
+    secondHistory.clear()
+    check(secondHistory.load().isEmpty() && history.load().size == 100)
+    a.revoke(other)
+    println("PASS encrypted reopen, isolation, corruption, rollover and selective clear")
     a.revoke(ap)
+    check(runCatching { history.load() }.isFailure)
+    check(runCatching { history.append(false, "late") }.isFailure)
+    check(runCatching { history.clear() }.isFailure)
     check(runCatching { first.confirm(a, ap.peer) }.isFailure)
     check(a.trustedPeers().isEmpty())
     println("PASS QR roundtrip, ordering, corruption, explicit trust and revocation")

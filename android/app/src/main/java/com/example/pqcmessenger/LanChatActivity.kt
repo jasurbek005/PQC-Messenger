@@ -2,6 +2,9 @@ package com.example.pqcmessenger
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
+import java.text.DateFormat
+import java.util.Date
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -90,15 +93,66 @@ class LanChatActivity : Activity() {
                 }
                 return@launch
             }
-            label("Suhbatdoshning kalit izini tanlang. Xabarlar ekran yopilguncha saqlanadi.")
+            label("Suhbatdoshning kalit izini tanlang. Har bir kontakt uchun oxirgi 100 xabar telefonda shifrlab saqlanadi.")
             val list = LinearLayout(this@LanChatActivity).apply { orientation = LinearLayout.VERTICAL }
             root.addView(ScrollView(this@LanChatActivity).apply { addView(list) }, -1, -1)
             for (pin in peers) {
                 val grouped = pin.peer.uppercase().chunked(16).joinToString("\n") {
                     it.chunked(4).joinToString(" ")
                 }
-                button(grouped, list) { choose(pin) }.apply { typeface = Typeface.MONOSPACE }
+                button(grouped, list) { history(pin) }.apply { typeface = Typeface.MONOSPACE }
             }
+        }
+    }
+
+    private fun history(pin: IdentityVault.Pin, clear: Boolean = false) {
+        loading?.cancel()
+        page("Tarix  •  " + pin.peer.take(16).uppercase())
+        val notice = label("Tarix ochilmoqda…")
+        loading = scope.launch {
+            val entries = try {
+                withContext(Dispatchers.IO) {
+                    val archive = AndroidLanHistory.open(applicationContext, pin)
+                    if (clear) archive.clear()
+                    archive.load()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                notice.text = "Tarixni tekshirib bo‘lmadi. Ulanish to‘xtatildi."
+                if (!clear) clearButton(pin)
+                button("Kontaktlar") { contacts() }
+                return@launch
+            }
+            notice.text = if (entries.isEmpty()) "Hozircha xabar yo‘q"
+                else "Oxirgi ${entries.size} xabar • Yetkazish tasdig‘i yo‘q"
+            val feed = LinearLayout(this@LanChatActivity).apply { orientation = LinearLayout.VERTICAL }
+            val scroll = ScrollView(this@LanChatActivity).apply { addView(feed) }
+            root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+            val format = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+            for (entry in entries) {
+                val who = if (entry.outgoing) "Men" else "Kontakt"
+                label(who + "  •  " + format.format(Date(entry.time)), feed).apply {
+                    setTextColor(mint)
+                    textSize = 12f
+                }
+                label(entry.text, feed)
+            }
+            scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+            button("LAN suhbatni boshlash") { choose(pin) }
+            if (entries.isNotEmpty()) clearButton(pin)
+            button("Kontaktlar") { contacts() }
+        }
+    }
+
+    private fun clearButton(pin: IdentityVault.Pin) {
+        button("Tarixni tozalash") {
+            AlertDialog.Builder(this)
+                .setTitle("Ushbu kontaktdagi yozishmalar o‘chirilsinmi?")
+                .setMessage("Faqat shu telefondagi tarix o‘chadi. Uni qaytarib bo‘lmaydi.")
+                .setNegativeButton("Bekor qilish", null)
+                .setPositiveButton("O‘chirish") { _, _ -> history(pin, clear = true) }
+                .show()
         }
     }
 
@@ -125,7 +179,7 @@ class LanChatActivity : Activity() {
         label("Ikkala telefonda kompyuterdagi bir xil PQCH1 kodini skanerlang.")
         val preview = TextureView(this)
         root.addView(preview, LinearLayout.LayoutParams(-1, 0, 1f))
-        button("Ortga") { contacts() }
+        button("Ortga") { history(pin) }
         scanner = Scanner(this, preview) { code ->
             if (code == null || !code.startsWith("PQCH1|") || code.length > 160) {
                 page(if (code == null) "Kamera ochilmadi" else "LAN serverining QR kodi kerak")
@@ -159,7 +213,7 @@ class LanChatActivity : Activity() {
         button("Suhbatni yopish") { disconnect() }
 
         fun bubble(text: String, mine: Boolean) {
-            if (feed.childCount >= 100) feed.removeViewAt(0)
+            if (feed.childCount >= LanHistory.LIMIT) feed.removeViewAt(0)
             label(text, feed).apply {
                 background = GradientDrawable().apply {
                     cornerRadius = dp(14).toFloat()
@@ -179,6 +233,16 @@ class LanChatActivity : Activity() {
             try {
                 withContext(Dispatchers.IO) {
                     AndroidIdentityVault.open(applicationContext).requireCurrent(pin)
+                    val archive = AndroidLanHistory.open(applicationContext, pin)
+                    suspend fun record(bytes: ByteArray, mine: Boolean) {
+                        val text = LanChat.receive(bytes)
+                        try {
+                            archive.append(mine, text)
+                        } catch (e: Exception) {
+                            throw HistoryFailure(e)
+                        }
+                        withContext(Dispatchers.Main) { bubble(text, mine) }
+                    }
                     val link = AndroidHandshake.lan(applicationContext, pin, LanChat.role(pin))
                     link.run(code, onReady = {
                         withContext(Dispatchers.Main) {
@@ -190,15 +254,13 @@ class LanChatActivity : Activity() {
                                 val text = input.text.toString()
                                 if (LanChat.send(link, text)) {
                                     input.text.clear()
-                                    bubble(text, true)
                                 } else input.error = "Navbat band yoki matn yaroqsiz (1–4096 bayt)"
                             }
                         }
-                    }, onMessage = { bytes ->
-                        val text = LanChat.receive(bytes)
-                        withContext(Dispatchers.Main) { bubble(text, false) }
-                    })
+                    }, onMessage = { record(it, false) }, onQueued = { record(it, true) })
                 }
+            } catch (_: HistoryFailure) {
+                status.text = "Tarixga yozilmadi. Xabar uzatilgan bo‘lishi mumkin."
             } catch (_: TimeoutCancellationException) {
                 status.text = "Ulanish vaqti tugadi"
             } catch (e: CancellationException) {
@@ -213,6 +275,8 @@ class LanChatActivity : Activity() {
             }
         }
     }
+
+    private class HistoryFailure(cause: Exception) : Exception(cause)
 
     private fun disconnect() {
         session?.cancel()

@@ -96,7 +96,12 @@ internal class LanLink(
         }
     }
 
-    suspend fun run(code: String, onReady: suspend () -> Unit, onMessage: suspend (ByteArray) -> Unit) {
+    suspend fun run(
+        code: String,
+        onReady: suspend () -> Unit,
+        onMessage: suspend (ByteArray) -> Unit,
+        onQueued: suspend (ByteArray) -> Unit = {}
+    ) {
         check(started.compareAndSet(false, true))
         try {
             withContext(Dispatchers.IO) {
@@ -117,6 +122,8 @@ internal class LanLink(
                         }
                         is Outgoing -> try {
                             write(coordinator.send(event.data))
+                            // Local WebSocket admission only. No remote acknowledgement.
+                            onQueued(event.data)
                         } finally {
                             event.data.fill(0)
                         }

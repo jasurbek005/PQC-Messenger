@@ -7,7 +7,7 @@ Java 17, Android SDK 34. Paket com.example.pqcmessenger.lan3. Eski LAN ilovalari
 
 - HostPacket.java asosiy integrated_message_v1.py bilan bir xil PQCM v1 paketlarini yaratadi va ochadi. Rol, 32 baytli SID, hisoblagich, uzunlik va autentifikatsiya ma’lumotlari mos. Kanal tasdiqlangach Android xabarlari shu kod orqali o‘tadi.
 - Confirmation.java integrated_crypto_v1.py uchun M1–M4 sarlavhalari, handshake ID, MacR, MacI, MacA, TH5, sessiya identifikatori va ikkala yo‘nalish kalitlarini hisoblaydi yoki tekshiradi. Kirishdagi umumiy sir va kadrlar alohida kriptografik provayderdan olinishi kerak. Bu qatlam imzo, identifikator ishonchi yoki X-Wing tekshiruvi o‘rnini bosa olmaydi.
-- Hozirgi Android ekranida faqat QR sinov rejimi mavjud. Confirmation faqat integratsiya sinovida chaqiriladi. X-Wing, kompozit imzo, doimiy peer trust, tranzaksion o‘rnatish va restart recovery hali Androidga ulanmagan. Avtomatik rejim almashuvi yo‘q.
+- Hozirgi Android ekranida faqat QR sinov rejimi mavjud. Confirmation umumiy modulga ko‘chirilgan. Jonli QR chatida hali chaqirilmaydi. X-Wing, kompozit imzo, doimiy peer trust, tranzaksion o‘rnatish va restart recovery hali Androidga ulanmagan. Avtomatik rejim almashuvi yo‘q.
 - QR rejimida har safar yangi sir va nonce ishlatiladi. Hisoblagichlar xotirada, sessiya qayta tiklanmaydi. Xabar tarixi qurilmadagi Keystore kaliti bilan saqlanadi. Yangi suhbatning birinchi xabari avvalgi tarixni almashtiradi. Oxirgi 120 xabar saqlanadi.
 - L3 WebSocket matn transporti faqat mobil sinov uchun. PQCM ikkilik paketi Base64 ko‘rinishida. UI limiti 1800 UTF-16 birlik, 5400 bayt. 65536 bayt faqat paket qatlami sinovida tekshiriladi. Yetkazish tasdig‘i yo‘q.
 

@@ -1,4 +1,5 @@
 package com.example.pqcmessenger.lan;
+import com.example.pqcmessenger.wire.Confirmation;
 import com.example.pqcmessenger.wire.HostPacket;
 
 import java.io.*;
@@ -31,20 +32,20 @@ public final class Interop {
                 v[i][offset]^=1;reject(()->verify(v));v[i][offset]^=1;
             }
         }
-        SecretKeySpec incoming=new SecretKeySpec(k.i2r,"AES");
-        SecretKeySpec outgoing=new SecretKeySpec(k.r2i,"AES");
+        SecretKeySpec incoming=new SecretKeySpec(k.getI2r(),"AES");
+        SecretKeySpec outgoing=new SecretKeySpec(k.getR2i(),"AES");
         byte[] packet=v[5];
-        HostPacket.Opened result=HostPacket.open(incoming,2,k.sid,-1,packet);
+        HostPacket.Opened result=HostPacket.open(incoming,2,k.getSid(),-1,packet);
         check(result.counter==0 && Arrays.equals(result.body,v[6]));
-        reject(()->HostPacket.open(incoming,2,k.sid,0,packet));
-        reject(()->HostPacket.open(incoming,1,k.sid,-1,packet));
+        reject(()->HostPacket.open(incoming,2,k.getSid(),0,packet));
+        reject(()->HostPacket.open(incoming,1,k.getSid(),-1,packet));
         for(int i=0;i<packet.length;i++){
-            packet[i]^=1;reject(()->HostPacket.open(incoming,2,k.sid,-1,packet));packet[i]^=1;
+            packet[i]^=1;reject(()->HostPacket.open(incoming,2,k.getSid(),-1,packet));packet[i]^=1;
         }
-        check(Arrays.equals(packet,HostPacket.seal(incoming,1,k.sid,0,v[6])));
-        reject(()->HostPacket.seal(outgoing,2,k.sid,HostPacket.LIMIT,v[7]));
-        System.out.write(HostPacket.seal(outgoing,2,k.sid,0,v[7]));
-        System.out.write(HostPacket.seal(outgoing,2,k.sid,2,v[8]));
+        check(Arrays.equals(packet,HostPacket.seal(incoming,1,k.getSid(),0,v[6])));
+        reject(()->HostPacket.seal(outgoing,2,k.getSid(),HostPacket.LIMIT,v[7]));
+        System.out.write(HostPacket.seal(outgoing,2,k.getSid(),0,v[7]));
+        System.out.write(HostPacket.seal(outgoing,2,k.getSid(),2,v[8]));
         System.out.flush();
     }
 }

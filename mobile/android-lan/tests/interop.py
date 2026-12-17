@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[3]
-src = Path(__file__).resolve().parents[1] / "app/src/main/java/com/example/pqcmessenger/lan"
+src = root / "shared/pqcm/src/main/java/com/example/pqcmessenger/wire"
 sys.path.insert(0, str(root / "tests/handshake"))
 import integrated_m2_v1 as m2
 import integrated_m4_v1 as m4
@@ -21,14 +21,14 @@ def main():
         compiler = (["java", "-jar", os.environ["ECJ_JAR"], "-8", "-proc:none"]
                     if "ECJ_JAR" in os.environ else ["javac"])
         subprocess.run(compiler + ["-encoding", "UTF-8", "-d", classes, str(src / "Confirmation.java"),
-                       str(root / "shared/pqcm/src/main/java/com/example/pqcmessenger/wire/HostPacket.java"), str(Path(__file__).with_name("Interop.java"))], check=True)
+                       str(src / "HostPacket.java"), str(Path(__file__).with_name("Interop.java"))], check=True)
         target = "com.example.pqcmessenger.lan.Interop"
         classpath = classes
         language = "Java"
         if "--kotlin" in sys.argv:
             language = "Kotlin"
             kt = root / "android/app/src/main/java/com/example/pqcmessenger/crypto"
-            files = ["PqcmV1", "SecurePacketCodec", "SecureMessageProcessor",
+            files = ["PqcmSession", "PqcmV1", "SecurePacketCodec", "SecureMessageProcessor",
                      "SessionEncryption", "HkdfSha256", "ReplayProtector"]
             jar = str(Path(classes) / "interop.jar")
             subprocess.run(["kotlinc", "-classpath", classes, "-jvm-target", "1.8",

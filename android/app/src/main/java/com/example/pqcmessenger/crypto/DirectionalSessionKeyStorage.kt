@@ -13,9 +13,13 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class DirectionalSessionKeyStorage(context: Context) {
+class DirectionalSessionKeyStorage private constructor(context: Context, pqcm: Boolean) {
+    constructor(context: Context) : this(context, false)
+
+    private val alias = if (pqcm) "pqcm_traffic_v1" else ALIAS
 
     companion object {
+        internal fun forPqcm(context: Context) = DirectionalSessionKeyStorage(context, true)
         private const val ALIAS = "pqc_directional_storage_v1"
         private const val KEYSTORE = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
@@ -39,7 +43,7 @@ class DirectionalSessionKeyStorage(context: Context) {
 
     private val directory = File(
         context.applicationContext.noBackupFilesDir,
-        "directional_session_keys"
+        if (pqcm) "pqcm_traffic_v1" else "directional_session_keys"
     ).apply {
         check(isDirectory || mkdirs() || isDirectory)
     }
@@ -49,7 +53,7 @@ class DirectionalSessionKeyStorage(context: Context) {
             load(null)
         }
 
-        val existing = store.getKey(ALIAS, null)
+        val existing = store.getKey(alias, null)
 
         if (existing != null) {
             return existing as SecretKey
@@ -66,7 +70,7 @@ class DirectionalSessionKeyStorage(context: Context) {
 
         generator.init(
             KeyGenParameterSpec.Builder(
-                ALIAS,
+                alias,
                 KeyProperties.PURPOSE_ENCRYPT or
                     KeyProperties.PURPOSE_DECRYPT
             )

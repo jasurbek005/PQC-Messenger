@@ -36,3 +36,31 @@ requires kotlinc 1.9.0 on PATH. The synthetic adapter is used only in tests.
     python3 -B mobile/android-lan/tests/interop.py
     python3 -B mobile/android-lan/tests/interop.py --kotlin
     bash mobile/android-lan/tests/run-smoke.sh
+
+## Phase 02 — one installation per device and session ID
+
+The shared Confirmation checks the synthetic or real transcript MAC chain.
+Its byte-array getters return copies. Close it in a finally block after use.
+The caller must separately authorize the exact SID and local role after
+validating KEM, identities, signatures, peer trust and handshake state.
+There is no live UI or network caller in this phase.
+
+On a worker thread outside any other transaction, install with PqcmSession
+and AndroidPqcmStore. Use one live handle, serialize operations and close
+after use. I2R and R2I are mapped directly, without legacy key derivation.
+Room v4 reserves both rows once in a transaction. The separate protected
+file is written and verified afterwards. This is not an atomic multi-store
+commit. A failed install can leave rows or a file. Do not reset, delete or
+reuse that SID on retry. Start a fresh authenticated handshake instead.
+
+Only a successful install returns a handle. No restoration from disk by SID.
+A failed or uncertain counter commit invalidates the handle. A send burns
+its reservation before sealing. Receive commits before releasing plaintext.
+Close wipes in-memory traffic key arrays; it does not erase stored records.
+Rollback of the entire device state, cleanup of abandoned records, recovery,
+revocation and binding the history write to the receive transaction are
+separate work. No database migration is included.
+
+The desktop Kotlin interoperability test uses a memory store and synthetic
+handshake. PqcmStoreTest is a separate Android instrumentation test for
+Room and the Keystore, using temporary IDs and an in-memory database.

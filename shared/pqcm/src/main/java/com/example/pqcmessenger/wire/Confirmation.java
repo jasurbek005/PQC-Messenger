@@ -1,4 +1,4 @@
-package com.example.pqcmessenger.lan;
+package com.example.pqcmessenger.wire;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -12,7 +12,7 @@ import javax.crypto.spec.SecretKeySpec;
  * Caller must separately validate identities, signatures and KEM, and authorize installation.
  * Never interpret a successful MAC check alone as session authorization.
  */
-final class Confirmation {
+public final class Confirmation implements AutoCloseable {
     private static final int[] LENGTH={0,8601,4601,76,76};
     private static byte[] label(String name){
         return ("PQC-Messenger-HS-v1-"+name).getBytes(StandardCharsets.US_ASCII);
@@ -44,8 +44,15 @@ final class Confirmation {
     private static void verify(byte[] frame,byte[] expected)throws GeneralSecurityException{
         check(MessageDigest.isEqual(expected,Arrays.copyOfRange(frame,frame.length-32,frame.length)));
     }
-    final byte[] sid,i2r,r2i;
-    Confirmation(byte[] shared,byte[] m1,byte[] m2,byte[] m3,byte[] m4)throws GeneralSecurityException{
+    private final byte[] sid,i2r,r2i;
+    private boolean closed;
+    public byte[] getSid(){return sid.clone();}
+    public synchronized byte[] getI2r(){if(closed)throw new IllegalStateException();return i2r.clone();}
+    public synchronized byte[] getR2i(){if(closed)throw new IllegalStateException();return r2i.clone();}
+    @Override public synchronized void close(){
+        closed=true; Arrays.fill(i2r,(byte)0); Arrays.fill(r2i,(byte)0);
+    }
+    public Confirmation(byte[] shared,byte[] m1,byte[] m2,byte[] m3,byte[] m4)throws GeneralSecurityException{
         check(shared.length==32 && m1.length==LENGTH[1]);
         byte[] hid=Arrays.copyOfRange(m1,12,44);
         frame(m1,1,hid);frame(m2,2,hid);frame(m3,3,hid);frame(m4,4,hid);

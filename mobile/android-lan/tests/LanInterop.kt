@@ -1,7 +1,9 @@
 package com.example.pqcmessenger.crypto
 
 import java.io.File
-import java.util.UUID
+import com.google.zxing.*
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
 import javax.crypto.KeyGenerator
 import kotlin.system.exitProcess
 import kotlinx.coroutines.*
@@ -27,13 +29,45 @@ private fun vault(dir: File): IdentityVault {
     return IdentityVault(dir) { key }
 }
 
+private fun roundTrip(frame: String): String {
+    val image = RGBLuminanceSource(PeerQr.SIDE, PeerQr.SIDE, PeerQr.render(frame))
+    return QRCodeReader().decode(BinaryBitmap(HybridBinarizer(image)),
+        mapOf(DecodeHintType.TRY_HARDER to true)).text
+}
+
+private fun scan(local: ByteArray, remote: ByteArray): PeerQr.Candidate {
+    val id = IdentityVault.fingerprint(local)
+    val mine = PeerQr.frames(local)
+    val parts = PeerQr.frames(remote).map(::roundTrip)
+    val reader = PeerQr.Collector(id)
+    check(runCatching { reader.accept(mine.first()) }.isFailure)
+    check(runCatching { reader.accept("PQCH1|relay") }.isFailure)
+    listOf(3, 1, 1, 0).forEach { reader.accept(parts[it]) }
+    check(reader.progress == 3 && runCatching { reader.finish() }.isFailure)
+    val mixed = parts[2].replaceRange(6, 70, "A".repeat(64))
+    check(runCatching { reader.accept(mixed) }.isFailure)
+    val bad = PeerQr.Collector(id)
+    parts.dropLast(1).forEach(bad::accept)
+    val last = parts.last()
+    bad.accept(last.dropLast(1) + if (last.last() == '0') "1" else "0")
+    check(runCatching { bad.finish() }.isFailure)
+    reader.accept(parts[2])
+    return reader.finish()
+}
+
 private suspend fun exercise(code: String, dir: File) = coroutineScope {
     val a = vault(File(dir, "alice"))
     val b = vault(File(dir, "bob"))
-    val alice = a.provision()
-    val bob = b.provision()
-    val ap = a.enroll(UUID.randomUUID(), bob, IdentityVault.fingerprint(bob))
-    val bp = b.enroll(UUID.randomUUID(), alice, IdentityVault.fingerprint(alice))
+    val alice = a.openOrProvision()
+    val bob = b.openOrProvision()
+    check(a.openOrProvision().contentEquals(alice))
+    val first = scan(alice, bob)
+    val second = scan(bob, alice)
+    check(runCatching { first.confirm(a, second.fingerprint) }.isFailure)
+    check(a.trustedPeers().isEmpty() && b.trustedPeers().isEmpty())
+    val ap = first.confirm(a, IdentityVault.fingerprint(bob))
+    val bp = second.confirm(b, IdentityVault.fingerprint(alice))
+    check(first.confirm(a, ap.peer) == ap && a.trustedPeers() == listOf(ap))
     val sa = Store()
     val sb = Store()
     val clock = { System.nanoTime() / 1000000L }
@@ -70,6 +104,10 @@ private suspend fun exercise(code: String, dir: File) = coroutineScope {
         jobs.joinAll()
     }
     check(!x.trySend(byteArrayOf(2)))
+    a.revoke(ap)
+    check(runCatching { first.confirm(a, ap.peer) }.isFailure)
+    check(a.trustedPeers().isEmpty())
+    println("PASS QR roundtrip, ordering, corruption, explicit trust and revocation")
 }
 
 fun main() {

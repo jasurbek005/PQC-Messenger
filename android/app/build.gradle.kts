@@ -8,6 +8,7 @@ plugins {
 android {
     sourceSets.getByName("main").java.srcDir(rootProject.file("../shared/pqcm/src/main/java"))
     sourceSets.getByName("main").java.srcDir(rootProject.file("../shared/transport/src/main/java"))
+    sourceSets.getByName("main").java.srcDir(rootProject.file("../shared/qr/src/main/java"))
     namespace = "com.example.pqcmessenger"
     compileSdk = 34
 
@@ -45,6 +46,7 @@ android {
 
 
 dependencies {
+    implementation("com.google.zxing:core:3.4.1")
     implementation("com.squareup.okhttp3:okhttp:3.14.9")
     implementation("org.bouncycastle:bcprov-jdk18on:1.83")
     implementation(libs.androidx.activity.ktx)

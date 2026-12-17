@@ -63,6 +63,13 @@
     </FrameLayout>
 
     <Button
+        android:id="@+id/pairDevice"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="QR orqali juftlash"
+        android:textAllCaps="false" />
+
+    <Button
         android:id="@+id/newChatButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

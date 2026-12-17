@@ -13,8 +13,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 @SuppressWarnings("deprecation")
-final class Scanner implements TextureView.SurfaceTextureListener {
-    interface ResultHandler { void done(String text); }
+public final class Scanner implements TextureView.SurfaceTextureListener {
+    public interface ResultHandler { void done(String text); }
     final Activity activity;
     final ResultHandler handler;
     final ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -22,7 +22,7 @@ final class Scanner implements TextureView.SurfaceTextureListener {
     Camera camera;
     boolean stopped;
 
-    Scanner(Activity activity,TextureView texture,ResultHandler handler) {
+    public Scanner(Activity activity,TextureView texture,ResultHandler handler) {
         this.activity=activity;
         this.handler=handler;
         texture.setSurfaceTextureListener(this);
@@ -60,7 +60,8 @@ final class Scanner implements TextureView.SurfaceTextureListener {
                 worker.execute(()->{
                     try {
                         PlanarYUVLuminanceSource src=new PlanarYUVLuminanceSource(y,w,h,0,0,w,h,false);
-                        String text=new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(src))).getText();
+                        String text=new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(src)),
+                            java.util.Collections.singletonMap(DecodeHintType.TRY_HARDER, true)).getText();
                         activity.runOnUiThread(()->{if(!stopped) handler.done(text);});
                     } catch(ReaderException | RuntimeException ignored) {
                     } finally { busy.set(false); }
@@ -71,7 +72,7 @@ final class Scanner implements TextureView.SurfaceTextureListener {
             activity.getWindow().getDecorView().post(()->{ if(!stopped) handler.done(null); });
         }
     }
-    void close(){
+    public void close(){
         stopped=true;
         worker.shutdownNow();
         if(camera!=null){

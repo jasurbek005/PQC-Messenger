@@ -131,6 +131,23 @@ internal class IdentityVault(
         } finally { seed.fill(0); plain.fill(0) }
     }
 
+    fun openOrProvision(): ByteArray {
+        val exists = exclusive { file.exists() || temp.exists() }
+        return if (exists) publicKey() else provision()
+    }
+
+    fun knownPeer(encoded: ByteArray): Pin? = access { local, entries ->
+        val match = entries.entries.singleOrNull { it.value.encoded.contentEquals(encoded) }
+        match?.let {
+            check(it.value.trusted) { "Revoked identity" }
+            pin(it.key, local, it.value)
+        }
+    }
+
+    fun trustedPeers(): List<Pin> = access { local, entries ->
+        entries.filterValues { it.trusted }.map { (id, entry) -> pin(id, local, entry) }
+    }
+
     fun publicKey(): ByteArray = access { local, _ -> crypto.encodePublicKey(local.publicKey) }
 
     private fun pin(id: UUID, local: HybridIdentity.KeyPair, entry: Entry) =

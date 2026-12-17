@@ -20,7 +20,7 @@ controls only. Frame validation and trust decisions remain with the clients.
 
 Use JDK 17, Kotlin 1.9, Python with aiohttp and qrcode, and OpenSSL.
 Set CP to the colon-separated paths to bcprov-jdk18on 1.83, okhttp 3.14.9,
-okio 1.17.2 and kotlinx-coroutines-core-jvm 1.7.3 jars. Run from repo root
+okio 1.17.2, ZXing core 3.4.1 and kotlinx-coroutines-core-jvm 1.7.3 jars. Run from repo root
 in Bash. This test uses temporary device identities and in-memory counters.
 
 ```bash
@@ -33,7 +33,7 @@ javac -encoding UTF-8 -cp "$CP" -d "$out/java" \
   shared/pqcm/src/main/java/com/example/pqcmessenger/wire/*.java \
   shared/transport/src/main/java/com/example/pqcmessenger/lan/Relay.java
 kotlinc -cp "$CP:$out/java" -d "$out/kt" "$t/LanInterop.kt" \
-  "$c"/{HybridIdentity,XWingHybridKem,XWingExchange,PqcmV1,PqcmSession,HandshakeCoordinator,IdentityVault,LanLink}.kt
+  "$c"/{HybridIdentity,XWingHybridKem,XWingExchange,PqcmV1,PqcmSession,HandshakeCoordinator,IdentityVault,PeerQr,LanLink}.kt
 python3 -B "$t/lan_interop.py" kotlin -cp "$CP:$out/java:$out/kt" \
   com.example.pqcmessenger.crypto.LanInteropKt
 ```

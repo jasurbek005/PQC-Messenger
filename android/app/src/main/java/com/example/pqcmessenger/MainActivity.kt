@@ -28,6 +28,9 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        findViewById<Button>(R.id.pairDevice).setOnClickListener {
+            startActivity(Intent(this, PairingActivity::class.java))
+        }
 
         repository = ConversationRepository(applicationContext)
 

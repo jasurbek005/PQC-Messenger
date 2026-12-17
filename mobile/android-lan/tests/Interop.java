@@ -1,0 +1,49 @@
+package com.example.pqcmessenger.lan;
+
+import java.io.*;
+import java.security.GeneralSecurityException;
+import java.util.Arrays;
+import javax.crypto.spec.SecretKeySpec;
+
+// Test-only pipe. No fixture keys or session export APIs are shipped in the app.
+public final class Interop {
+    static void check(boolean ok){if(!ok)throw new AssertionError();}
+    interface Action { void run()throws Exception; }
+    static void reject(Action a)throws Exception{
+        try{a.run();throw new AssertionError("unexpected acceptance");}
+        catch(GeneralSecurityException expected){}
+    }
+    static Confirmation verify(byte[][] v)throws Exception{
+        return new Confirmation(v[0],v[1],v[2],v[3],v[4]);
+    }
+    public static void main(String[] args)throws Exception{
+        DataInputStream in=new DataInputStream(System.in);
+        byte[][] v=new byte[9][];
+        for(int i=0;i<v.length;i++){
+            int n=in.readInt();
+            check(n>0 && n<=65602);
+            v[i]=new byte[n];in.readFully(v[i]);
+        }
+        Confirmation k=verify(v);
+        for(int i=0;i<5;i++){
+            for(int offset:new int[]{0,13,v[i].length-1}){
+                v[i][offset]^=1;reject(()->verify(v));v[i][offset]^=1;
+            }
+        }
+        SecretKeySpec incoming=new SecretKeySpec(k.i2r,"AES");
+        SecretKeySpec outgoing=new SecretKeySpec(k.r2i,"AES");
+        byte[] packet=v[5];
+        HostPacket.Opened result=HostPacket.open(incoming,2,k.sid,-1,packet);
+        check(result.counter==0 && Arrays.equals(result.body,v[6]));
+        reject(()->HostPacket.open(incoming,2,k.sid,0,packet));
+        reject(()->HostPacket.open(incoming,1,k.sid,-1,packet));
+        for(int i=0;i<packet.length;i++){
+            packet[i]^=1;reject(()->HostPacket.open(incoming,2,k.sid,-1,packet));packet[i]^=1;
+        }
+        check(Arrays.equals(packet,HostPacket.seal(incoming,1,k.sid,0,v[6])));
+        reject(()->HostPacket.seal(outgoing,2,k.sid,HostPacket.LIMIT,v[7]));
+        System.out.write(HostPacket.seal(outgoing,2,k.sid,0,v[7]));
+        System.out.write(HostPacket.seal(outgoing,2,k.sid,2,v[8]));
+        System.out.flush();
+    }
+}

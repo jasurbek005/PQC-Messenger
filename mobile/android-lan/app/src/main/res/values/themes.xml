@@ -1,0 +1,9 @@
+<resources>
+<style name="Lan" parent="android:style/Theme.Material.Light.NoActionBar">
+ <item name="android:fontFamily">sans</item>
+ <item name="android:windowBackground">#F3F7F7</item>
+ <item name="android:statusBarColor">#123B40</item>
+ <item name="android:navigationBarColor">#123B40</item>
+ <item name="android:colorAccent">#00786C</item>
+</style>
+</resources>

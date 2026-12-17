@@ -5,6 +5,7 @@ import androidx.room.Room
 import com.example.pqcmessenger.data.migration.MIGRATION_1_2
 import com.example.pqcmessenger.data.migration.MIGRATION_2_3
 import com.example.pqcmessenger.data.migration.MIGRATION_3_4
+import com.example.pqcmessenger.data.migration.MIGRATION_4_5
 
 object DatabaseProvider {
 
@@ -18,7 +19,7 @@ object DatabaseProvider {
                 AppDatabase::class.java,
                 "pqc_messenger.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
                 .also { instance = it }
         }

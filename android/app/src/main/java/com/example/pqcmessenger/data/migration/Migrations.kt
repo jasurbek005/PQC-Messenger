@@ -56,3 +56,15 @@ val MIGRATION_3_4 = object : Migration(3, 4) {
         """.trimIndent())
     }
 }
+
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        // No inference from pre-v5 counters: old handles are never reopened.
+        db.execSQL("""
+            CREATE TABLE pqcm_sessions (
+                sessionId TEXT NOT NULL PRIMARY KEY,
+                phase TEXT NOT NULL
+            )
+        """.trimIndent())
+    }
+}

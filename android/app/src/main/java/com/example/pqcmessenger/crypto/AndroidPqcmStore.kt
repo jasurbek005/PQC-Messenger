@@ -6,6 +6,7 @@ import com.example.pqcmessenger.data.DatabaseProvider
 import com.example.pqcmessenger.data.AppDatabase
 import com.example.pqcmessenger.data.OutgoingCounterEntity
 import com.example.pqcmessenger.data.ReplayStateEntity
+import com.example.pqcmessenger.data.SessionJournal
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
@@ -18,6 +19,7 @@ internal class AndroidPqcmStore(
     private val storage = DirectionalSessionKeyStorage.forPqcm(context)
     private val outgoingDao = db.outgoingCounterDao()
     private val incomingDao = db.replayStateDao()
+    private val journal = db.sessionJournalDao()
 
     override suspend fun installNew(
         id: String, role: PqcmV1.Role, send: ByteArray, receive: ByteArray
@@ -28,6 +30,7 @@ internal class AndroidPqcmStore(
         db.withTransaction {
             check(outgoingDao.insertIfAbsent(OutgoingCounterEntity(id, 0)) != -1L)
             check(incomingDao.insertIfAbsent(ReplayStateEntity(id, -1)) != -1L)
+            journal.insert(SessionJournal(id, "INSTALLING"))
         }
         withContext(Dispatchers.IO) {
             val direction = when (role) {
@@ -45,12 +48,16 @@ internal class AndroidPqcmStore(
                 saved.receiveKey.fill(0)
             }
         }
+        // A file alone cannot make the session usable. This statement checks
+        // both initial counter values and commits before publication.
+        db.withTransaction { check(journal.finish(id) == 1) }
     }
 
     override suspend fun advance(id: String, outgoing: Boolean, expected: Long, next: Long) {
         check(!db.inTransaction())
         check(next > expected)
         db.withTransaction {
+            check(journal.phase(id) == "INSTALLED")
             if (outgoing) {
                 check(outgoingDao.advanceCounter(id, expected, next) == 1)
             } else {

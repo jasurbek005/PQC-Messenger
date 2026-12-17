@@ -9,6 +9,7 @@ internal object AndroidHandshake {
     fun create(context: Context, pin: IdentityVault.Pin): HandshakeCoordinator {
         val app = context.applicationContext
         val db = DatabaseProvider.getDatabase(app)
+        SessionRecovery.prepare(app, db)
         return HandshakeCoordinator(
             AndroidIdentityVault.open(app), pin, AndroidPqcmStore(app, db),
             claimOnce = { id ->

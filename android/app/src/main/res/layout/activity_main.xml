@@ -19,15 +19,29 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
-        android:text="Private messaging"
+        android:text="LAN orqali shifrlangan yozishma"
         android:textColor="#A5B4C7"
         android:textSize="14sp" />
+
+    <Button
+        android:id="@+id/lanChat"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Shifrlangan LAN suhbat"
+        android:textAllCaps="false" />
+
+    <Button
+        android:id="@+id/pairDevice"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="QR orqali juftlash"
+        android:textAllCaps="false" />
 
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="40dp"
-        android:text="Suhbatlar"
+        android:layout_marginTop="16dp"
+        android:text="Mahalliy suhbatlar"
         android:textColor="#FFFFFF"
         android:textSize="22sp"
         android:textStyle="bold" />
@@ -63,17 +77,10 @@
     </FrameLayout>
 
     <Button
-        android:id="@+id/pairDevice"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="QR orqali juftlash"
-        android:textAllCaps="false" />
-
-    <Button
         android:id="@+id/newChatButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Yangi suhbat"
+        android:text="Yangi mahalliy suhbat"
         android:textAllCaps="false" />
 
 </LinearLayout>

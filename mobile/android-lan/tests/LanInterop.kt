@@ -72,14 +72,20 @@ private suspend fun exercise(code: String, dir: File) = coroutineScope {
     val sb = Store()
     val clock = { System.nanoTime() / 1000000L }
     fun left() = LanLink(HandshakeCoordinator(a, ap, sa, mutableSetOf<String>()::add, clock),
-        PqcmV1.Role.INITIATOR)
+        LanChat.role(ap))
     val pin = code.split('|')[3]
     val fake = (if (pin.first() == '0') "1" else "0") + pin.drop(1)
     val result = runCatching { left().run(code.replace(pin, fake), { error("bad pin") }, {}) }
     check(result.exceptionOrNull() is java.io.IOException && sa.installed == null)
     val x = left()
     val y = LanLink(HandshakeCoordinator(b, bp, sb, mutableSetOf<String>()::add, clock),
-        PqcmV1.Role.RESPONDER)
+        LanChat.role(bp))
+    check(LanChat.role(ap) != LanChat.role(bp))
+    check(runCatching { LanChat.role(ap.copy(peer = ap.local)) }.isFailure)
+    check(!LanChat.send(x, "early"))
+    val malformed = byteArrayOf(0xc0.toByte(), 0x80.toByte())
+    check(runCatching { LanChat.receive(malformed) }.isFailure)
+    check(malformed.all { it == 0.toByte() })
     val ready = Channel<Unit>(2)
     val atA = Channel<ByteArray>(2)
     val atB = Channel<ByteArray>(2)
@@ -91,19 +97,25 @@ private suspend fun exercise(code: String, dir: File) = coroutineScope {
     try {
         repeat(2) { ready.receive() }
         check(!x.trySend(ByteArray(0)) && !x.trySend(ByteArray(65537)))
-        check(x.trySend("Salom 🔐".encodeToByteArray()))
-        check(y.trySend("Javob".encodeToByteArray()))
-        check(atB.receive().decodeToString() == "Salom 🔐")
-        check(atA.receive().decodeToString() == "Javob")
+        check(!LanChat.send(x, "  "))
+        check(!LanChat.send(x, "🔐".repeat(1025)))
+        check(LanChat.send(x, "Salom 🔐"))
+        check(LanChat.send(y, "Javob"))
+        check(LanChat.receive(atB.receive()) == "Salom 🔐")
+        check(LanChat.receive(atA.receive()) == "Javob")
+        val limit = "🔐".repeat(1024)
+        check(LanChat.send(y, limit))
+        check(LanChat.receive(atA.receive()) == limit)
+        println("PASS automatic roles, strict UTF-8, byte limits and two-way text")
         val large = ByteArray(65536) { it.toByte() }
         check(x.trySend(large))
         check(atB.receive().contentEquals(large))
-        check(sa.sent == 2L && sb.received == 1L && sb.sent == 1L && sa.received == 0L)
+        check(sa.sent == 2L && sb.received == 1L && sb.sent == 2L && sa.received == 1L)
     } finally {
         jobs.forEach { it.cancel() }
         jobs.joinAll()
     }
-    check(!x.trySend(byteArrayOf(2)))
+    check(!LanChat.send(x, "closed"))
     a.revoke(ap)
     check(runCatching { first.confirm(a, ap.peer) }.isFailure)
     check(a.trustedPeers().isEmpty())

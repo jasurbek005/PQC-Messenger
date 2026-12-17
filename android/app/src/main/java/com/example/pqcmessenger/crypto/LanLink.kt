@@ -96,7 +96,7 @@ internal class LanLink(
         }
     }
 
-    suspend fun run(code: String, onReady: () -> Unit, onMessage: (ByteArray) -> Unit) {
+    suspend fun run(code: String, onReady: suspend () -> Unit, onMessage: suspend (ByteArray) -> Unit) {
         check(started.compareAndSet(false, true))
         try {
             withContext(Dispatchers.IO) {

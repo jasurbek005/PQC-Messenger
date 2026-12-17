@@ -16,6 +16,8 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.PQC_Messenger">
         <activity android:name=".PairingActivity" android:exported="false" />
+        <activity android:name=".LanChatActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
         <activity
             android:name=".ChatActivity"
             android:exported="false"

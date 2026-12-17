@@ -33,7 +33,29 @@ javac -encoding UTF-8 -cp "$CP" -d "$out/java" \
   shared/pqcm/src/main/java/com/example/pqcmessenger/wire/*.java \
   shared/transport/src/main/java/com/example/pqcmessenger/lan/Relay.java
 kotlinc -cp "$CP:$out/java" -d "$out/kt" "$t/LanInterop.kt" \
-  "$c"/{HybridIdentity,XWingHybridKem,XWingExchange,PqcmV1,PqcmSession,HandshakeCoordinator,IdentityVault,PeerQr,LanLink}.kt
+  "$c"/{HybridIdentity,XWingHybridKem,XWingExchange,PqcmV1,PqcmSession,HandshakeCoordinator,IdentityVault,PeerQr,LanChat,LanLink}.kt
 python3 -B "$t/lan_interop.py" kotlin -cp "$CP:$out/java:$out/kt" \
   com.example.pqcmessenger.crypto.LanInteropKt
 ```
+
+## Android foreground chat
+
+1. Pair both devices using the identity screen. Confirm the full fingerprint
+   on each phone against the other display.
+2. Start a fresh relay from the repository root with
+   `python3 mobile/android-lan/pqc_lan.py --pqch`.
+3. On both devices open “Shifrlangan LAN suhbat”, select each other's
+   fingerprint and scan the same computer QR. The lower hexadecimal
+   identity fingerprint initiates. Either phone may scan first.
+4. Wait for “Shifrlangan” on both devices. Try sending text each way.
+
+One PQCM payload represents one nonblank UTF-8 message of at most 4096
+bytes. A local bubble indicates acceptance into the send queue. There is
+no remote delivery receipt. A malformed or oversized incoming text ends
+the session. The underlying binary transport retains its own 64 KiB limit.
+
+The foreground screen displays the last 100 bubbles in memory and never
+calls the local conversation repository. Leaving the screen, including
+activity recreation, closes the session. Restart the relay after a pair
+disconnects. Saved identities, replay claims and session counters are
+separate from message history.

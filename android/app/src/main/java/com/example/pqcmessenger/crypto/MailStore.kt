@@ -170,7 +170,8 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
         db.execSQL("UPDATE messages SET pending=0 WHERE thread=? AND mine=1 AND mid=?", arrayOf(thread,id))
         trim(db)
     }
-    fun receive(frame: ByteArray): ByteArray = current { db ->
+    class Receipt(val ack: ByteArray, val fresh: Boolean)
+    fun receive(frame: ByteArray): Receipt = current { db ->
         require(frame.size in 46..4141 && frame[0].toInt() == 3)
         val mid = frame.copyOfRange(1,17)
         val id = hex(mid)
@@ -178,8 +179,12 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
         LanChat.receive(unseal(SecretKeySpec(own(db),64,32,"AES"), aad(false,id),body))
         db.execSQL("INSERT OR IGNORE INTO messages(thread,mid,mine,pending,body) VALUES(?,?,0,0,?)",
             arrayOf(thread,id,body))
+        val fresh = db.rawQuery("SELECT changes()", null).use {
+            check(it.moveToFirst())
+            it.getInt(0) == 1
+        }
         trim(db)
-        byteArrayOf(4) + mid + shaMail(body)
+        Receipt(byteArrayOf(4) + mid + shaMail(body), fresh)
     }
     fun history(): List<String> = current { db ->
         val outgoing = SecretKeySpec(peer(db),32,32,"AES")

@@ -37,7 +37,10 @@ internal class MailSync(private val store: MailStore) {
         } finally { socket.cancel() }
     }
 
-    suspend fun run(status: suspend (String) -> Unit, refresh: suspend () -> Unit) {
+    suspend fun run(
+        status: suspend (String) -> Unit, refresh: suspend () -> Unit,
+        background: Boolean = false, received: () -> Unit = {}
+    ) {
         val service = checkNotNull(store.service())
         var backoff = 1000L
         val ok = byteArrayOf(0)
@@ -69,15 +72,18 @@ internal class MailSync(private val store: MailStore) {
                     val item = wire.ask(socket, byteArrayOf(3))
                     if (!item.contentEquals(ok)) {
                         val receipt = store.receive(item)
+                        if (receipt.fresh) received()
                         refresh()
-                        if (!wire.ask(socket, receipt).contentEquals(ok)) throw IOException()
+                        if (!wire.ask(socket, receipt.ack).contentEquals(ok)) throw IOException()
                         changed = true
                     } else if (changed) refresh()
                     status(notice)
+                    if (background && (!changed || cycles >= 31)) return
                     if (++cycles >= 5) backoff = 1000L
                     if (changed) delay(600) else withTimeoutOrNull(3000L) { wake.receive() }
                 }
             } catch (e: IOException) {
+                if (background) return
                 status("Aloqa uzildi • Avtomatik qayta ulanadi")
             } finally {
                 socket.cancel()

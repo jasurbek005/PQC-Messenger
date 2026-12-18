@@ -22,7 +22,11 @@ bash deploy.sh chat.example.org
 
 Ikkala tomon 1.3 ishlatadi. ID yoki QR menyusida server kodini birinchi safar kiriting. Ikkinchi telefon bitta QR orqali ham manzilni oladi. Ikkala telefon dastlab bir vaqtda onlayn bo‘lishi va barcha 8 guruhni mustaqil yo‘l bilan solishtirishi kerak. Eski kontaktlar uchun bu amalni bir marta yangilang. Keyingi safar Kontaktlar va tarix → kontakt → Doimiy internet suhbati. Eski 1.2 suhbatlar alohida qoladi.
 
-Chat oynasi ochiqligida avtomatik qayta ulanadi. Internet bo‘lmasa yuborilgan xabar mahalliy navbatda qoladi. Jo‘natuvchi oynani yopsa, navbatni uzatish keyingi ochilishgacha to‘xtaydi. Qabul qiluvchi aynan shu kontakt suhbatini ochganda sinxronlanadi. Fon xizmati va push bildirishnomalari kiritilmagan. Server qabul qilishi boshqa telefon o‘qiganini bildirmaydi.
+Chat ochiq bo‘lganda ulanish avtomatik tiklanadi. Har suhbatdagi “Fonda xabar olish va yuborish” sozlamasi dastlab o‘chiq. U yoqilsa Android internet mavjud bo‘lganda yopiq suhbatlar uchun ham xabarlarni va mahalliy yuborish navbatini davriy sinxronlaydi. Bitta qurilmada 12 tagacha suhbatga yoqish mumkin. Har ishga tushishda 60 soniya yoki 32 almashinuvdan keyin qolgan navbat keyingi safarga qoldiriladi.
+
+15 daqiqa rejalashtirilgan davr. Quvvatni tejash, Android cheklovlari va tarmoq holati kutish muddatini uzaytirishi mumkin. Bu tezkor push xizmati emas. Ilovani majburan to‘xtatish fon ishlarini ham to‘xtatishi mumkin. Android 13 va yuqorida bildirishnoma uchun ruxsat so‘raladi. Ruxsat berilmasa ham fon jadvali saqlanadi. Bildirishnomada xabar matni yoki kim yuborgani ko‘rsatilmaydi. Uni bosganda kontaktning ishonch holati qayta tekshiriladi.
+
+Server qabul qilishi boshqa telefon o‘qiganini bildirmaydi.
 
 ## Saqlash
 

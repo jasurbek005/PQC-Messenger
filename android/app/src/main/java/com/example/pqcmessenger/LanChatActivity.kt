@@ -3,6 +3,7 @@ package com.example.pqcmessenger
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import com.example.pqcmessenger.lan.InternetRelay
 import java.text.DateFormat
 import java.util.Date
 import android.content.Intent
@@ -37,7 +38,49 @@ class LanChatActivity : Activity() {
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        contacts()
+        val ticket = intent.getStringExtra("ticket")
+        intent.removeExtra("ticket")
+        val service = intent.getStringExtra("mailService")
+        intent.removeExtra("mailService")
+        if (saved != null || ticket == null) contacts() else {
+            page("Kontakt tekshirilmoqda…")
+            loading = scope.launch {
+                try {
+                    val pin = withContext(Dispatchers.IO) {
+                        val id = java.util.UUID.fromString(intent.getStringExtra("peer"))
+                        AndroidIdentityVault.open(applicationContext).snapshot(id)
+                    }
+                    check(pin.peer == intent.getStringExtra("identity"))
+                    check(pin.revision == intent.getLongExtra("revision", -1))
+                    if (service == null) connect(pin, ticket)
+                    else {
+                        page("Doimiy suhbat ochilmoqda…")
+                        label("Ikkala telefonda ham tasdiqlang.")
+                        withContext(Dispatchers.IO) {
+                            val app = applicationContext
+                            val store = MailStore(app, pin)
+                            AndroidHandshake.lan(app, pin, LanChat.role(pin))
+                                .pairMailbox(ticket, service, prepare = {
+                                    val offer = store.offer(service)
+                                    try {
+                                        MailSync(store).registerBeforeSharing(service)
+                                        offer
+                                    } catch (failure: Throwable) {
+                                        offer.fill(0)
+                                        throw failure
+                                    }
+                                }, accept = { store.accept(service, it) })
+                        }
+                        openMail(pin)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    page("Ulanish yakunlanmadi. Kontakt holatini tekshiring.")
+                    button("Kontaktlar") { contacts() }
+                }
+            }
+        }
     }
 
     private fun page(title: String) {
@@ -86,30 +129,43 @@ class LanChatActivity : Activity() {
                 return@launch
             }
             if (peers.isEmpty()) {
-                label("Avval ikkala telefonda ham bir-biringizning QR kodingizni tasdiqlang.")
-                button("QR orqali juftlash") {
+                label("ID orqali ulang yoki taklifni bir marta skanerlang.")
+                button("Kontakt qo‘shish") {
                     startActivity(Intent(this@LanChatActivity, PairingActivity::class.java))
                     finish()
                 }
                 return@launch
             }
-            label("Suhbatdoshning kalit izini tanlang. Har bir kontakt uchun oxirgi 100 xabar telefonda shifrlab saqlanadi.")
+            label("Kontaktni tanlang. Doimiy suhbat va eski chat tarixi alohida saqlanadi.")
             val list = LinearLayout(this@LanChatActivity).apply { orientation = LinearLayout.VERTICAL }
             root.addView(ScrollView(this@LanChatActivity).apply { addView(list) }, -1, -1)
             for (pin in peers) {
                 val grouped = pin.peer.uppercase().chunked(16).joinToString("\n") {
                     it.chunked(4).joinToString(" ")
                 }
-                button(grouped, list) { history(pin) }.apply { typeface = Typeface.MONOSPACE }
+                button(DeviceId.short(pin.peer) + "\n" + grouped, list) { history(pin) }.apply { typeface = Typeface.MONOSPACE }
             }
         }
     }
 
+    private fun openMail(pin: IdentityVault.Pin) {
+        startActivity(Intent(this, MailActivity::class.java).apply {
+            putExtra("peer", pin.contact.toString())
+            putExtra("revision", pin.revision)
+            putExtra("identity", pin.peer)
+        })
+        finish()
+    }
+
     private fun history(pin: IdentityVault.Pin, clear: Boolean = false) {
         loading?.cancel()
-        page("Tarix  •  " + pin.peer.take(16).uppercase())
+        page("Eski chat tarixi  •  " + pin.peer.take(16).uppercase())
         val notice = label("Tarix ochilmoqda…")
         loading = scope.launch {
+            val hasMail = try {
+                withContext(Dispatchers.IO) { MailStore(applicationContext, pin).service() != null }
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+            if (hasMail) button("Doimiy internet suhbati") { openMail(pin) }
             val entries = try {
                 withContext(Dispatchers.IO) {
                     val archive = AndroidLanHistory.open(applicationContext, pin)
@@ -139,6 +195,24 @@ class LanChatActivity : Activity() {
                 label(entry.text, feed)
             }
             scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+            button("ID yoki QR orqali ulanish") {
+                startActivity(Intent(this@LanChatActivity, PairingActivity::class.java))
+                finish()
+            }
+            button("Eski PQCN1 xona kodi") {
+                codeInput("PQCN1 taklifini kiriting", 200) { code ->
+                    val host = runCatching { InternetRelay.host(code) }.getOrNull()
+                    if (host == null) {
+                        Toast.makeText(this@LanChatActivity, "Taklif kodi noto‘g‘ri", Toast.LENGTH_LONG).show()
+                    } else {
+                        AlertDialog.Builder(this@LanChatActivity)
+                            .setTitle("Internet orqali ulanish")
+                            .setMessage("Server manzilini tekshiring. Faqat tanish serverga ulaning.\n\n$host")
+                            .setNegativeButton("Bekor qilish", null)
+                            .setPositiveButton("Ulanish") { _, _ -> connect(pin, code) }.show()
+                    }
+                }
+            }
             button("LAN suhbatni boshlash") { choose(pin) }
             if (entries.isNotEmpty()) clearButton(pin)
             button("Kontaktlar") { contacts() }
@@ -189,7 +263,8 @@ class LanChatActivity : Activity() {
     }
 
     private fun connect(pin: IdentityVault.Pin, code: String) {
-        page("LAN  •  " + pin.peer.take(16).uppercase())
+        val mode = if (code.startsWith("PQCN1|")) "Internet" else "LAN"
+        page("$mode  •  " + pin.peer.take(16).uppercase())
         val status = label("Ulanmoqda • Ikkinchi telefonni kuting")
         val feed = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scroll = ScrollView(this).apply { addView(feed) }
@@ -282,7 +357,7 @@ class LanChatActivity : Activity() {
         session?.cancel()
         session = null
         page("Suhbat yopildi")
-        label("Yangi ulanish uchun LAN serverini qayta ishga tushiring.")
+        label("Internetda yangi taklif yarating. LAN uchun serverni qayta ishga tushiring.")
         button("Kontaktlar") { contacts() }
         button("Bosh sahifa") { finish() }
     }

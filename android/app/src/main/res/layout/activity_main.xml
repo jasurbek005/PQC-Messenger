@@ -10,7 +10,7 @@
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="PQC Messenger"
+        android:text="PQC Messenger 1.3"
         android:textColor="#FFFFFF"
         android:textSize="28sp"
         android:textStyle="bold" />
@@ -19,7 +19,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
-        android:text="LAN orqali shifrlangan yozishma"
+        android:text="Internet va LAN orqali yozishma"
         android:textColor="#A5B4C7"
         android:textSize="14sp" />
 
@@ -27,14 +27,14 @@
         android:id="@+id/lanChat"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Shifrlangan LAN suhbat"
+        android:text="Kontaktlar va tarix"
         android:textAllCaps="false" />
 
     <Button
         android:id="@+id/pairDevice"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="QR orqali juftlash"
+        android:text="ID yoki QR orqali ulanish"
         android:textAllCaps="false" />
 
     <TextView

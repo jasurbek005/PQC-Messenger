@@ -1,6 +1,7 @@
 package com.example.pqcmessenger.crypto
 
 import com.example.pqcmessenger.lan.Relay
+import com.example.pqcmessenger.lan.InternetRelay
 import com.example.pqcmessenger.wire.HostPacket
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -94,6 +95,30 @@ internal class LanLink(
                 }
             }
         }
+    }
+
+    // Dedicated PQCM session. No user text until the mailbox is installed.
+    suspend fun pairMailbox(
+        code: String, service: String,
+        prepare: suspend () -> ByteArray, accept: (ByteArray) -> Unit
+    ) {
+        check(started.compareAndSet(false, true))
+        try {
+            check(InternetRelay.host(code) == InternetRelay.host(service))
+            socket = Relay.connectPqch(code, listener)
+            handshake()
+            withTimeout(50_000L) {
+                val offer = prepare()
+                try {
+                    write(coordinator.send(offer))
+                } finally { offer.fill(0) }
+                val remote = coordinator.receive(readFrame())
+                try { accept(remote) } finally { remote.fill(0) }
+                val ack = byteArrayOf(0, 13, 1)
+                write(coordinator.send(ack))
+                check(coordinator.receive(readFrame()).contentEquals(ack))
+            }
+        } finally { close() }
     }
 
     suspend fun run(

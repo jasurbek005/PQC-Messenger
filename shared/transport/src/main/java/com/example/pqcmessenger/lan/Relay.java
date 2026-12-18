@@ -23,6 +23,7 @@ public final class Relay {
     }
 
     public static WebSocket connectPqch(String code,WebSocketListener listener) throws GeneralSecurityException {
+        if(code.startsWith("PQCN1|")) return InternetRelay.connect(code, listener);
         return open(code,listener,"PQCH1","/pqch");
     }
 

@@ -13,11 +13,12 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.example.pqcmessenger"
+        applicationId = "com.example.pqcmessenger.idchat"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 4
+        versionName = "1.3"
+        testApplicationId = "com.example.pqcmessenger.idchat.test"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

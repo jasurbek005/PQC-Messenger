@@ -31,7 +31,7 @@ c=android/app/src/main/java/com/example/pqcmessenger/crypto
 t=mobile/android-lan/tests
 javac -encoding UTF-8 -cp "$CP" -d "$out/java" \
   shared/pqcm/src/main/java/com/example/pqcmessenger/wire/*.java \
-  shared/transport/src/main/java/com/example/pqcmessenger/lan/Relay.java
+  shared/transport/src/main/java/com/example/pqcmessenger/lan/{Relay,InternetRelay}.java
 kotlinc -cp "$CP:$out/java" -d "$out/kt" "$t/LanInterop.kt" \
   "$c"/{HybridIdentity,XWingHybridKem,XWingExchange,PqcmV1,PqcmSession,HandshakeCoordinator,IdentityVault,PeerQr,LanChat,LanHistory,LanLink}.kt
 python3 -B "$t/lan_interop.py" kotlin -cp "$CP:$out/java:$out/kt" \

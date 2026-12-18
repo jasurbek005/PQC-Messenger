@@ -1,0 +1,11 @@
+{$DOMAIN} {
+    @ws path /mail /lookup /pqch
+    handle @ws {
+        reverse_proxy relay:8080 {
+            header_up X-Real-IP {remote_host}
+        }
+    }
+    handle {
+        respond 404
+    }
+}

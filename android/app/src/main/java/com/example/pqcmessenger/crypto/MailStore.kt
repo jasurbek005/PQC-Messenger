@@ -1,0 +1,199 @@
+package com.example.pqcmessenger.crypto
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import com.example.pqcmessenger.lan.InternetRelay
+import java.io.File
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+internal fun shaMail(b: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(b)
+private val rng = SecureRandom()
+private fun randomBytes(n: Int) = ByteArray(n).also { rng.nextBytes(it) }
+private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it.toInt() and 255) }
+
+private fun seal(key: SecretKey, aad: ByteArray, plain: ByteArray): ByteArray {
+    val c = Cipher.getInstance("AES/GCM/NoPadding")
+    c.init(Cipher.ENCRYPT_MODE, key)
+    check(c.iv.size == 12)
+    c.updateAAD(aad)
+    return c.iv + c.doFinal(plain)
+}
+private fun unseal(key: SecretKey, aad: ByteArray, box: ByteArray): ByteArray {
+    require(box.size >= 28)
+    val c = Cipher.getInstance("AES/GCM/NoPadding")
+    c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, box, 0, 12))
+    c.updateAAD(aad)
+    return c.doFinal(box, 12, box.size - 12)
+}
+
+internal object MailDisk {
+    private const val alias = "pqcm_mail_v1"
+    private lateinit var db: SQLiteDatabase
+    private lateinit var key: SecretKey
+
+    @Synchronized fun <T> use(context: Context, action: (SQLiteDatabase) -> T): T {
+        if (!::db.isInitialized) {
+            val file = File(context.noBackupFilesDir, "mail13.sqlite")
+            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            key = if (store.containsAlias(alias)) {
+                store.getKey(alias, null) as SecretKey
+            } else {
+                check(!file.exists())
+                val gen = KeyGenerator.getInstance("AES", "AndroidKeyStore")
+                gen.init(KeyGenParameterSpec.Builder(alias,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes("GCM").setEncryptionPaddings("NoPadding").setKeySize(256)
+                    .setRandomizedEncryptionRequired(true).build())
+                gen.generateKey()
+            }
+            db = SQLiteDatabase.openOrCreateDatabase(file, null).apply {
+                execSQL("CREATE TABLE IF NOT EXISTS secrets(k TEXT PRIMARY KEY,v BLOB NOT NULL)")
+                execSQL("""CREATE TABLE IF NOT EXISTS messages(
+                    seq INTEGER PRIMARY KEY, thread TEXT NOT NULL, mid TEXT NOT NULL,
+                    mine INTEGER NOT NULL, pending INTEGER NOT NULL, body BLOB,
+                    UNIQUE(thread,mine,mid))""")
+            }
+        }
+        db.beginTransaction()
+        try {
+            val result = action(db)
+            db.setTransactionSuccessful()
+            return result
+        } finally { db.endTransaction() }
+    }
+
+    fun read(db: SQLiteDatabase, name: String): ByteArray? =
+        db.rawQuery("SELECT v FROM secrets WHERE k=?", arrayOf(name)).use {
+            if (it.moveToFirst()) unseal(key, name.toByteArray(), it.getBlob(0)) else null
+        }
+
+    fun save(db: SQLiteDatabase, name: String, secret: ByteArray) {
+        db.execSQL("INSERT OR REPLACE INTO secrets VALUES(?,?)",
+            arrayOf(name, seal(key, name.toByteArray(), secret)))
+    }
+
+    fun permanent(code: String) = code.substringAfterLast('|').startsWith("13feed00")
+    fun service(ctx: Context): String? = use(ctx) { read(it, "server")?.decodeToString() }
+    fun remember(ctx: Context, code: String) = use(ctx) {
+        InternetRelay.host(code)
+        require(permanent(code))
+        save(it, "server", code.toByteArray())
+    }
+}
+
+internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
+    private val vault = AndroidIdentityVault.open(ctx)
+    private val thread = "mail13/${pin.contact}/${pin.revision}/${pin.local}/${pin.peer}"
+    private fun <T> current(action: (SQLiteDatabase) -> T): T {
+        var result: Result<T>? = null
+        vault.withCurrent(pin) { result = Result.success(MailDisk.use(ctx, action)) }
+        return checkNotNull(result).getOrThrow()
+    }
+
+    // Each receiver retains the first 32 bytes. Only the write capability
+    // and the independent payload key cross the confirmed PQCM channel.
+    private fun own(db: SQLiteDatabase) = checkNotNull(MailDisk.read(db, "$thread/own"))
+    private fun peer(db: SQLiteDatabase) = checkNotNull(MailDisk.read(db, "$thread/peer"))
+    fun offer(service: String): ByteArray = current { db ->
+        require(MailDisk.permanent(service))
+        val old = MailDisk.read(db, "$thread/server")?.decodeToString()
+        require(old == null || InternetRelay.host(old) == InternetRelay.host(service))
+        val existing = MailDisk.read(db, "$thread/own")
+        check(old == null || existing != null)
+        val raw = existing ?: randomBytes(96).also {
+            MailDisk.save(db, "$thread/own", it)
+        }
+        byteArrayOf(0, 13) + raw.copyOfRange(32, 96)
+    }
+    fun accept(service: String, data: ByteArray) = current { db ->
+        require(data.size == 66 && data[0].toInt() == 0 && data[1].toInt() == 13)
+        val remote = data.copyOfRange(2, 66)
+        val old = MailDisk.read(db, "$thread/peer")
+        require(old == null || old.contentEquals(remote))
+        require(!remote.copyOfRange(32,64).contentEquals(own(db).copyOfRange(64,96)))
+        MailDisk.save(db, "$thread/peer", remote)
+        MailDisk.save(db, "$thread/server", service.toByteArray())
+    }
+    fun service() = current { MailDisk.read(it, "$thread/server")?.decodeToString() }
+    fun register() = current {
+        val raw = own(it)
+        byteArrayOf(1) + raw.copyOfRange(0,32) + shaMail(raw.copyOfRange(32,64))
+    }
+    private fun aad(mine: Boolean, id: String): ByteArray {
+        val route = if (mine) "${pin.local}/${pin.peer}" else "${pin.peer}/${pin.local}"
+        return "PQCM/mail/1/$route/$id".toByteArray()
+    }
+
+    private fun trim(db: SQLiteDatabase) {
+        // Retain identifiers after pruning ciphertext to suppress future replays.
+        db.execSQL("""UPDATE messages SET body=NULL WHERE thread=? AND pending=0 AND body IS NOT NULL
+          AND seq NOT IN (SELECT seq FROM messages WHERE thread=? AND body IS NOT NULL
+          ORDER BY seq DESC LIMIT 100)""", arrayOf(thread, thread))
+    }
+
+    fun enqueue(text: String) = current { db ->
+        require(text.isNotBlank())
+        val bytes = text.encodeToByteArray(throwOnInvalidSequence = true)
+        try {
+            require(bytes.size in 1..4096)
+            db.rawQuery("SELECT COUNT(*) FROM messages WHERE thread=? AND pending=1",
+                arrayOf(thread)).use { it.moveToFirst(); require(it.getInt(0) < 200) }
+            val id = hex(randomBytes(16))
+            val body = seal(SecretKeySpec(peer(db), 32, 32, "AES"), aad(true,id), bytes)
+            db.execSQL("INSERT INTO messages(thread,mid,mine,pending,body) VALUES(?,?,1,1,?)",
+                arrayOf(thread,id,body))
+            trim(db)
+        } finally { bytes.fill(0) }
+    }
+
+    class Outgoing(val id: String, val frame: ByteArray)
+    fun next(): Outgoing? = current { db ->
+        db.rawQuery("SELECT mid,body FROM messages WHERE thread=? AND pending=1 ORDER BY seq LIMIT 1",
+            arrayOf(thread)).use {
+            if (!it.moveToFirst()) null else {
+                val id = it.getString(0)
+                val mid = id.chunked(2).map { s -> s.toInt(16).toByte() }.toByteArray()
+                Outgoing(id, byteArrayOf(2) + peer(db).copyOfRange(0,32) + mid + it.getBlob(1))
+            }
+        }
+    }
+    fun sent(id: String) = current { db ->
+        db.execSQL("UPDATE messages SET pending=0 WHERE thread=? AND mine=1 AND mid=?", arrayOf(thread,id))
+        trim(db)
+    }
+    fun receive(frame: ByteArray): ByteArray = current { db ->
+        require(frame.size in 46..4141 && frame[0].toInt() == 3)
+        val mid = frame.copyOfRange(1,17)
+        val id = hex(mid)
+        val body = frame.copyOfRange(17,frame.size)
+        LanChat.receive(unseal(SecretKeySpec(own(db),64,32,"AES"), aad(false,id),body))
+        db.execSQL("INSERT OR IGNORE INTO messages(thread,mid,mine,pending,body) VALUES(?,?,0,0,?)",
+            arrayOf(thread,id,body))
+        trim(db)
+        byteArrayOf(4) + mid + shaMail(body)
+    }
+    fun history(): List<String> = current { db ->
+        val outgoing = SecretKeySpec(peer(db),32,32,"AES")
+        val incoming = SecretKeySpec(own(db),64,32,"AES")
+        val rows = mutableListOf<String>()
+        db.rawQuery("""SELECT mid,mine,pending,body FROM messages WHERE thread=? AND body IS NOT NULL
+            ORDER BY seq DESC LIMIT 100""", arrayOf(thread)).use {
+            while (it.moveToNext()) {
+                val mine = it.getInt(1) == 1
+                val prefix = if (!mine) "Kontakt" else if (it.getInt(2) == 1) "Navbatda" else "Server qabul qildi"
+                val plain = unseal(if (mine) outgoing else incoming, aad(mine,it.getString(0)),it.getBlob(3))
+                rows.add(prefix + "  •  " + LanChat.receive(plain))
+            }
+        }
+        rows.reversed()
+    }
+}

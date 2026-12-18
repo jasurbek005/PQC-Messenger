@@ -52,6 +52,18 @@ internal object PeerQr {
         error("Could not render a readable QR")
     }
 
+    fun card(key: ByteArray): String = "PQCI1:" + IdentityVault.fingerprint(key).uppercase() +
+        ":" + frames(key).joinToString("") { it.substringAfterLast(':') }
+
+    fun fromText(local: String, text: String): Candidate {
+        require(text.length == 4039 && text.startsWith("PQCI1:") && text[70] == ':')
+        val collector = Collector(local)
+        text.substring(71).chunked(PART * 2).forEachIndexed { i, part ->
+            collector.accept(text.substring(0, 71) + (i + 1) + ":" + part)
+        }
+        return collector.finish()
+    }
+
     class Collector(private val local: String) {
         private val parts = arrayOfNulls<String>(COUNT)
         private var digest: String? = null

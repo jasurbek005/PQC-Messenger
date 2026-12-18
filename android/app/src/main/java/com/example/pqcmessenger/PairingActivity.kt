@@ -2,6 +2,9 @@ package com.example.pqcmessenger
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
+import com.example.pqcmessenger.lan.InternetRelay
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -18,10 +21,11 @@ import kotlinx.coroutines.*
 class PairingActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val vault by lazy { AndroidIdentityVault.open(applicationContext) }
+    private lateinit var key: ByteArray
     private lateinit var local: String
-    private lateinit var images: List<Bitmap>
+    companion object { private var server: String? = null }
     private lateinit var panel: LinearLayout
-    private var animation: Job? = null
+    private var attempt: Job? = null
     private var scanner: Scanner? = null
     private var interrupted = false
 
@@ -30,12 +34,12 @@ class PairingActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         page("Qurilma kaliti ochilmoqda…")
         work({
-            val key = vault.openOrProvision()
-            IdentityVault.fingerprint(key) to PeerQr.frames(key).map { bitmap(it) }
-        }) { (id, codes) ->
-            local = id
-            images = codes
-            showCode()
+            if (server == null) server = MailDisk.service(applicationContext)
+            vault.openOrProvision()
+        }) {
+            key = it
+            local = IdentityVault.fingerprint(key)
+            home()
         }
     }
 
@@ -58,7 +62,6 @@ class PairingActivity : Activity() {
     }
 
     private fun page(title: String) {
-        animation?.cancel()
         scanner?.close()
         scanner = null
         val pad = (18 * resources.displayMetrics.density).toInt()
@@ -96,76 +99,150 @@ class PairingActivity : Activity() {
         }, -1, -2)
     }
 
-    private fun showCode() {
-        page("Mening qurilmam")
-        fingerprint(local)
-        val image = ImageView(this).apply {
-            adjustViewBounds = true
-            contentDescription = "Ochiq kalit QR kodi"
-        }
-        panel.addView(image, -1, -2)
-        val counter = label("")
-        button("Boshqa telefonni skanerlash") {
-            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
-                scan()
+    private fun home() {
+        attempt?.cancel()
+        attempt = null
+        page("Mening ID raqamim")
+        label(DeviceId.short(local)).apply { textSize = 25f; setTextIsSelectable(true) }
+        label(server?.let { InternetRelay.host(it) } ?: "Server tanlanmagan")
+        button("Taklif yaratish • Mening QR kodim") { configured { meet(it, null) } }
+        button("QR skanerlash") {
+            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) scan()
             else requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
         }
-        label("Bir telefon kodni ko‘rsatsin, ikkinchisi skanerlasin. Keyin almashing.")
-        animation = scope.launch {
-            var index = 0
-            while (isActive) {
-                image.setImageBitmap(images[index])
-                counter.text = "QR  ${index + 1} / ${images.size}"
-                delay(1500)
-                index = (index + 1) % images.size
+        button("ID orqali ulanish") {
+            configured { service ->
+                codeInput("Suhbatdosh ID raqami", 20) { input ->
+                    val id = runCatching { DeviceId.normalize(input) }.getOrNull()
+                    if (id == null || local.startsWith(id)) notice("Boshqa qurilmaning ID sini kiriting")
+                    else meet(service, id)
+                }
             }
         }
+        button("Taklif matnini kiritish") { codeInput("PQCD1 taklifi", 270, ::join) }
+        button("Server kodini o‘zgartirish") { configure {} }
+        label("A telefonida taklif yarating. B telefonida QR ni bir marta skanerlang yoki yuborilgan taklifni kiriting.")
+        label("ID bilan ulanish uchun ikkala telefonda bir xil server kodini tanlang.")
+    }
+
+    private fun notice(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+
+    private fun configured(next: (String) -> Unit) {
+        val current = server
+        if (current == null) configure(next) else next(current)
+    }
+
+    private fun configure(next: (String) -> Unit) {
+        codeInput("PQCN1 server kodi", 200) { code ->
+            if (runCatching { InternetRelay.host(code) }.isFailure) notice("Server kodi xato")
+            else approve(code, next)
+        }
+    }
+
+    private fun approve(code: String, next: (String) -> Unit) {
+        AlertDialog.Builder(this).setTitle("Serverni tekshiring")
+            .setMessage(InternetRelay.host(code) + "\n\nTanish server bo‘lsa davom eting.")
+            .setNegativeButton("Bekor qilish", null)
+            .setPositiveButton("Davom etish") { _, _ ->
+                work({
+                    if (MailDisk.permanent(code)) MailDisk.remember(applicationContext, code)
+                }) {
+                    server = code
+                    home()
+                    next(code)
+                }
+            }.show()
+    }
+
+    private fun join(text: String) {
+        val parsed = runCatching { DeviceId.parse(text) }.getOrNull()
+        if (parsed == null || parsed.second == local) notice("Boshqa qurilmaning taklifi kerak")
+        else approve(parsed.first) { meet(it, parsed.second) }
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
-        if (code != 1) return
-        if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) scan()
-        else Toast.makeText(this, "Skanerlash uchun kamera ruxsati kerak", Toast.LENGTH_LONG).show()
+        if (code == 1 && results.firstOrNull() == PackageManager.PERMISSION_GRANTED) scan()
+        else notice("Kameraga ruxsat kerak")
     }
 
     private fun scan() {
-        page("Kontaktni skanerlash")
-        val progress = label("Telefonni to‘rtta kadr o‘qilguncha tutib turing")
+        page("Taklifni skanerlang")
         val preview = TextureView(this)
-        panel.addView(preview, -1, (resources.displayMetrics.heightPixels * 0.55).toInt())
-        button("Bekor qilish") { showCode() }
-        val parts = PeerQr.Collector(local)
+        panel.addView(preview, -1, (resources.displayMetrics.heightPixels * 0.6).toInt())
+        button("Ortga") { home() }
         scanner = Scanner(this, preview) { text ->
+            home()
+            if (text == null) notice("Kamera ochilmadi") else join(text)
+        }
+    }
+
+    private fun meet(service: String, target: String?) {
+        page("Serverga ulanmoqda…")
+        button("Bekor qilish") { home() }
+        attempt = scope.launch {
             try {
-                parts.accept(requireNotNull(text))
-            } catch (_: IllegalArgumentException) {
-                page(if (text == null) "Kamera ochilmadi" else "QR mos kelmadi")
-                label("Bitta boshqa telefonning qurilma kodini skanerlang.")
-                button("Qaytish") { showCode() }
-                return@Scanner
-            }
-            progress.text = "O‘qildi  ${parts.progress} / ${PeerQr.COUNT}"
-            if (parts.progress == PeerQr.COUNT) {
-                page("Ochiq kalit tekshirilmoqda…")
-                work({ parts.finish() }) { confirm(it) }
+                val result = withContext(Dispatchers.IO) {
+                    DeviceId.meet(service, key, target) {
+                        val invite = DeviceId.invite(service, local)
+                        val image = bitmap(invite)
+                        withContext(Dispatchers.Main) {
+                            page("Mening ID • " + DeviceId.short(local))
+                            label("Ikkinchi telefon uchun bitta QR • 3 daqiqa")
+                            panel.addView(ImageView(this@PairingActivity).apply {
+                                adjustViewBounds = true
+                                setImageBitmap(image)
+                            }, -1, -2)
+                            button("Taklifni yuborish") {
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, invite)
+                                }
+                                startActivity(Intent.createChooser(intent, "Faqat suhbatdoshga yuboring"))
+                            }
+                            button("Bekor qilish") { home() }
+                        }
+                    }
+                }
+                confirm(result, service)
+            } catch (_: TimeoutCancellationException) {
+                retry()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                retry()
             }
         }
     }
 
-    private fun confirm(peer: PeerQr.Candidate) {
-        page("Kontaktning kalit izi")
-        fingerprint(peer.fingerprint)
-        label("Boshqa telefondagi “Mening qurilmam” ekraniga qarang. Barcha 16 guruh bir xil bo‘lsa tasdiqlang.")
-        button("Mos kelmadi • Bekor qilish") { showCode() }
-        button("Barcha guruhlar mos • Tasdiqlash") {
-            page("Saqlanmoqda…")
+    private fun retry() {
+        page("Bog‘lanib bo‘lmadi")
+        label("Server ishlayotganini, ID to‘g‘riligini va birinchi telefon taklif oynasida ekanini tekshiring.")
+        button("Qayta urinish") { home() }
+    }
+
+    private fun confirm(result: DeviceId.Match, service: String) {
+        val peer = result.peer
+        page("Kontakt • " + DeviceId.short(peer.fingerprint))
+        label("Ikkala ekrandagi quyidagi kodlarni yuzma-yuz yoki tanish raqamga qo‘ng‘iroq qilib solishtiring.")
+        label(DeviceId.checkCode(local, peer.fingerprint).chunked(20).joinToString("\n")).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 20f
+            setTextColor(Color.rgb(94, 234, 212))
+        }
+        label("Barcha 8 guruh mos bo‘lsa ikkala telefonda tasdiqlang.")
+        button("Bekor qilish") { home() }
+        button("Kodlar mos • Suhbatni ochish") {
+            page("Kontakt saqlanmoqda…")
             work({ peer.confirm(vault, peer.fingerprint) }) { pin ->
-                page("Kontakt tasdiqlandi")
-                fingerprint(pin.peer)
-                label("Ikkinchi telefon ham sizning kodingizni skanerlashi kerak.")
-                button("Mening QR kodim") { showCode() }
-                button("Bosh sahifa") { finish() }
+                startActivity(Intent(this, LanChatActivity::class.java).apply {
+                    putExtra("peer", pin.contact.toString())
+                    putExtra("revision", pin.revision)
+                    putExtra("identity", pin.peer)
+                    putExtra("ticket", result.ticket)
+                    if (MailDisk.permanent(service)) putExtra("mailService", service)
+                })
+                finish()
             }
         }
     }
@@ -183,13 +260,13 @@ class PairingActivity : Activity() {
         super.onResume()
         if (interrupted) {
             interrupted = false
-            showCode()
+            home()
         }
     }
 
     override fun onDestroy() {
-        scope.cancel()
         scanner?.close()
+        scope.cancel()
         super.onDestroy()
     }
 }

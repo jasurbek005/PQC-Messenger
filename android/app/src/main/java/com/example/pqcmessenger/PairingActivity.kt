@@ -204,7 +204,19 @@ class PairingActivity : Activity() {
                         }
                     }
                 }
-                confirm(result, service)
+                val existing = withContext(Dispatchers.IO) {
+                    vault.contacts().firstOrNull { it.pin.peer == result.peer.fingerprint }
+                }
+                if (existing != null && existing.state != IdentityVault.LocalState.ACTIVE) {
+                    page("Kontakt bilan aloqa yopilgan")
+                    label(if (existing.state == IdentityVault.LocalState.BLOCKED)
+                        "Ulanish uchun avval Kontaktlar bo‘limida blokdan chiqaring."
+                        else "Kontaktlar bo‘limida o‘chirishni yakunlang.")
+                    button("Kontaktlar") {
+                        startActivity(Intent(this@PairingActivity,LanChatActivity::class.java))
+                        finish()
+                    }
+                } else confirm(result, service)
             } catch (_: TimeoutCancellationException) {
                 retry()
             } catch (e: CancellationException) {

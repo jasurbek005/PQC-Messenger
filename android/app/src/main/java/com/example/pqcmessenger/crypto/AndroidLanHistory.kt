@@ -11,6 +11,9 @@ import javax.crypto.SecretKey
 internal object AndroidLanHistory {
     private const val ALIAS = "pqcm_history_v1"
 
+    fun forget(context: Context, id: java.util.UUID) =
+        LanHistory.forget(File(context.applicationContext.noBackupFilesDir, ALIAS), id)
+
     fun open(context: Context, pin: IdentityVault.Pin): LanHistory =
         create(context, pin, ALIAS, AndroidIdentityVault.open(context))
 

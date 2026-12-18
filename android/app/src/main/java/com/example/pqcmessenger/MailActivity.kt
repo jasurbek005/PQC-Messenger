@@ -23,6 +23,7 @@ import android.os.Build
 class MailActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var worker: Job? = null
+    private lateinit var heading: TextView
     private lateinit var status: TextView
     private lateinit var transcript: TextView
     private lateinit var scroll: ScrollView
@@ -55,9 +56,8 @@ class MailActivity : Activity() {
             setTextColor(Color.WHITE)
             setPadding(0,pad/2,0,pad/2)
         }
-        root.addView(line(21f).apply {
-            text = "Internet  •  " + DeviceId.short(intent.getStringExtra("identity").orEmpty())
-        })
+        heading = line(21f)
+        root.addView(heading)
         status = line(14f).apply { setTextColor(Color.rgb(94,234,212)) }
         root.addView(status)
         transcript = line(16f)
@@ -179,12 +179,15 @@ class MailActivity : Activity() {
         status.text = "Tarix ochilmoqda…"
         worker = scope.launch {
             try {
+                MailJobs.track(contact,currentCoroutineContext().job)
                 val store = withContext(Dispatchers.IO) {
                     val app = applicationContext
                     val pin = AndroidIdentityVault.open(app).snapshot(UUID.fromString(intent.getStringExtra("peer")))
                     check(pin.peer == intent.getStringExtra("identity") && pin.revision == intent.getLongExtra("revision",-1))
                     MailStore(app, pin)
                 }
+                val alias = withContext(Dispatchers.IO) { AddressBook(applicationContext).name(store.pin) }
+                heading.text = alias.ifEmpty { "Internet" } + "  •  " + DeviceId.short(store.pin.peer)
                 background.isChecked = MailJobs.enabled(applicationContext,store.pin)
                 background.isEnabled = true
                 background.setOnClickListener {
@@ -267,7 +270,13 @@ class MailActivity : Activity() {
             } catch (_: Exception) {
                 status.text = "Sinxronlash to‘xtadi • Kontakt yoki xabarni tekshirib bo‘lmadi"
             } finally {
-                if (generation == epoch) send.isEnabled = false
+                if (generation == epoch) {
+                    send.isEnabled = false
+                    if (!currentCoroutineContext().isActive) {
+                        transcript.text = ""
+                        finish()
+                    }
+                }
             }
         }
     }

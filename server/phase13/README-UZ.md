@@ -63,3 +63,13 @@ Ko‘rildi tasdig‘i har bir suhbatda dastlab o‘chiq. Uni yoqsangiz, ekranga 
 Tasdiqning shifrlangan tanasi xabar yo‘nalishi, identifikatori va shifrlangan xabar xeshiga bog‘langan. Server tasdiq turini va vaqtini ko‘ra oladi. Holat yuqoriga o‘zgaradi. Serverdagi yozuv muddati dastlabki jo‘natishdan 7 kun, shu sababli keyinroq ochilgan xabar tasdig‘i yuboruvchiga yetmasligi mumkin. Tasdiq yo‘qligi xabar o‘qilmaganini isbotlamaydi.
 
 Ushbu o‘zgarishlarga hali kompilyatsiya va qurilma sinovi o‘tkazilmagan.
+
+## 13-D • Kontaktlar
+
+Kontaktlar va tarix bo‘limida kontaktga bergan mahalliy ismingiz yoki uning ID raqami bo‘yicha qidiring. Kontaktni bosib suhbatni ochish, nom qo‘yish, kalit izini ko‘rish, bloklash yoki o‘chirish mumkin. Ism 48 UTF-16 birlikkacha saqlanadi. Bo‘sh nom eski ismni olib tashlaydi. Ism boshqa telefonga yuborilmaydi. Bir xil ismli kontaktlarni ID va to‘liq kalit izi orqali ajrating.
+
+Bloklash faqat ushbu telefonga taalluqli. Xabarlar va kalitlar saqlanadi, fon jadvali bekor qilinadi. Blok paytida bu kontakt bilan yangi suhbat, ID va QR orqali qayta ulanish ham yopiladi. Oldin jo‘natilgan yoki uzatilayotgan paket qaytarilmaydi. Server qutisi saqlanadi. Blokdan chiqarib suhbatni ochsangiz, muddati o‘tmagan xabarlar va telefondagi jo‘natish navbati qayta ishlanishi mumkin. Fon jadvalini istasangiz qayta yoqing. Mahalliy blokni olib tashlash bekor qilingan kriptografik ishonchni tiklamaydi.
+
+O‘chirish tasdiqlangach, shu qurilmadagi kontakt, uning nomi, LAN arxivi, doimiy yozishmalar, pochta kalitlari, tasdiqlar va xabar navbati olib tashlanadi. Ushbu amal server qutisi, boshqa telefon, tizim zaxiralari yoki alohida sessiya jurnallarini o‘chirmaydi. Diskdan qayta tiklab bo‘lmaslik kafolatlanmaydi. Jarayon uzilsa, Kontaktlar ro‘yxatidan o‘chirishni yana tanlang. Eski pochta kalitlarini almashtirishga ruxsat berilmaydi. Yangidan juftlash uchun ikkinchi qurilmada ham o‘sha kontaktni o‘chirish kerak. Bu ikkinchi qurilmaning ham mahalliy tarixini yo‘qotadi. Tarix kerak bo‘lsa bloklashni tanlang.
+
+13-C ilovasi bloklangan va o‘chirish jarayonidagi holatlarni tanimaydi. Bunday yozuvlar bor paytda eski versiyaga qaytmang. 13-D server protokolini o‘zgartirmaydi. APK va qurilmadagi sinovlar hali bajarilmagan.

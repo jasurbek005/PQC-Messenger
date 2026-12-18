@@ -36,7 +36,12 @@ internal class IdentityVault(
         val contact: UUID, val local: String, val peer: String, val revision: Long
     )
 
-    private class Entry(val encoded: ByteArray, val revision: Long, val trusted: Boolean)
+    // Local pauses do not undo a trust revocation or change history bindings.
+    enum class LocalState(val wire: Int) { REVOKED(0), ACTIVE(1), BLOCKED(2), DELETING(3) }
+    data class Contact(val pin: Pin, val state: LocalState)
+    private class Entry(val encoded: ByteArray, val revision: Long, val state: LocalState) {
+        val trusted get() = state == LocalState.ACTIVE
+    }
     private val file = File(directory, "identity.v1")
     private val temp = File(directory, "identity.new")
     private val crypto = HybridIdentity()
@@ -109,10 +114,10 @@ internal class IdentityVault(
                 val id = UUID(buffer.long, buffer.long)
                 val revision = buffer.long
                 val state = buffer.get().toInt()
-                require(revision > 0 && state in 0..1)
+                require(revision > 0 && state in 0..3)
                 val encoded = ByteArray(HybridIdentity.PUBLIC_KEY_SIZE)
                 buffer.get(encoded)
-                check(entries.put(id, Entry(encoded, revision, state == 1)) == null)
+                check(entries.put(id, Entry(encoded, revision, LocalState.values().single { it.wire == state })) == null)
             }
             val value = action(crypto.fromDeviceSeed(seed), entries)
             if (update) {
@@ -122,7 +127,7 @@ internal class IdentityVault(
                     out.put(seed).putInt(entries.size)
                     for ((id, e) in entries) {
                         out.putLong(id.mostSignificantBits).putLong(id.leastSignificantBits)
-                        out.putLong(e.revision).put(if (e.trusted) 1 else 0).put(e.encoded)
+                        out.putLong(e.revision).put(e.state.wire.toByte()).put(e.encoded)
                     }
                     write(key, out.array())
                 } finally { out.array().fill(0) }
@@ -148,6 +153,31 @@ internal class IdentityVault(
         entries.filterValues { it.trusted }.map { (id, entry) -> pin(id, local, entry) }
     }
 
+    fun contacts(): List<Contact> = access { local, entries ->
+        entries.filterValues { it.state != LocalState.REVOKED }.map { (id, entry) ->
+            Contact(pin(id, local, entry), entry.state)
+        }
+    }
+
+    fun setLocalState(expected: Contact, next: LocalState) = access(true) { local, entries ->
+        val id = expected.pin.contact
+        val old = checkNotNull(entries[id])
+        check(pin(id,local,old) == expected.pin && old.state == expected.state)
+        check(when (old.state) {
+            LocalState.ACTIVE -> next == LocalState.BLOCKED || next == LocalState.DELETING
+            LocalState.BLOCKED -> next == LocalState.ACTIVE || next == LocalState.DELETING
+            else -> false
+        })
+        entries[id] = Entry(old.encoded,old.revision,next)
+    }
+
+    fun finishDeletion(expected: Pin) = access(true) { local, entries ->
+        val old = checkNotNull(entries[expected.contact])
+        check(old.state == LocalState.DELETING && pin(expected.contact,local,old) == expected)
+        entries.remove(expected.contact)
+        Unit
+    }
+
     fun publicKey(): ByteArray = access { local, _ -> crypto.encodePublicKey(local.publicKey) }
 
     private fun pin(id: UUID, local: HybridIdentity.KeyPair, entry: Entry) =
@@ -162,7 +192,7 @@ internal class IdentityVault(
         return access(true) { local, entries ->
             require(!copy.contentEquals(crypto.encodePublicKey(local.publicKey)))
             check(id !in entries && entries.values.none { it.encoded.contentEquals(copy) })
-            val entry = Entry(copy, 1, true)
+            val entry = Entry(copy, 1, LocalState.ACTIVE)
             entries[id] = entry
             pin(id, local, entry)
         }
@@ -176,7 +206,7 @@ internal class IdentityVault(
 
     fun revokedSnapshot(id: UUID): Pin = access { local, entries ->
         val entry = checkNotNull(entries[id])
-        check(!entry.trusted)
+        check(entry.state == LocalState.REVOKED)
         pin(id, local, entry)
     }
 
@@ -190,9 +220,11 @@ internal class IdentityVault(
     private fun change(expected: Pin, trust: Boolean): Pin = access(true) { local, entries ->
         val id = expected.contact
         val old = checkNotNull(entries[id])
-        check(pin(id, local, old) == expected && old.trusted != trust)
+        check(pin(id, local, old) == expected)
+        check(old.state == (if (trust) LocalState.REVOKED else LocalState.ACTIVE))
         check(!trust || old.revision < Long.MAX_VALUE - 1)
-        val next = Entry(old.encoded, if (old.revision == Long.MAX_VALUE) old.revision else old.revision + 1, trust)
+        val next = Entry(old.encoded, if (old.revision == Long.MAX_VALUE) old.revision else old.revision + 1,
+            if (trust) LocalState.ACTIVE else LocalState.REVOKED)
         entries[id] = next
         pin(id, local, next)
     }

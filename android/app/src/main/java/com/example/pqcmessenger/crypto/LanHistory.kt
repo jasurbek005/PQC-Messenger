@@ -22,6 +22,19 @@ internal class LanHistory(
         const val LIMIT = 100
         private const val MAX_FILE = 12 + 16 + 4 + LIMIT * (13 + LanChat.MAX_TEXT_BYTES)
         private val lock = Any()
+
+        fun forget(directory: File, contact: java.util.UUID) = synchronized(lock) {
+            if (!directory.exists()) return@synchronized
+            RandomAccessFile(File(directory, "history.lock"), "rw").use { handle ->
+                val held = handle.channel.lock()
+                try {
+                    val match = Regex("$contact-[0-9]+[.]gcm([.]new)?")
+                    for (item in checkNotNull(directory.listFiles())) {
+                        if (match.matches(item.name)) check(item.delete())
+                    }
+                } finally { held.release() }
+            }
+        }
     }
 
     private val file = File(directory, "${pin.contact}-${pin.revision}.gcm")

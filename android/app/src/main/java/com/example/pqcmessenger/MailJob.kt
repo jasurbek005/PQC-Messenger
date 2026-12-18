@@ -21,6 +21,22 @@ internal object MailJobs {
     private const val CHANNEL = "private_mail_13"
     private val slots = 13100..13111
     private val visible = mutableMapOf<UUID, Int>()
+    private val foreground = mutableMapOf<UUID,MutableSet<Job>>()
+    @Synchronized fun track(id: UUID, task: Job) {
+        foreground.getOrPut(id) { mutableSetOf() }.add(task)
+        task.invokeOnCompletion {
+            synchronized(this) {
+                foreground[id]?.remove(task)
+                if (foreground[id]?.isEmpty() == true) foreground.remove(id)
+            }
+        }
+    }
+    @Synchronized fun stopContact(ctx: Context, pin: IdentityVault.Pin) {
+        foreground.remove(pin.contact)?.toList()?.forEach { it.cancel() }
+        workers.remove(pin.contact)?.cancel()
+        configure(ctx,pin,false)
+    }
+
     private val workers = mutableMapOf<UUID, Job>()
     private val locks = mutableMapOf<UUID, Mutex>()
 

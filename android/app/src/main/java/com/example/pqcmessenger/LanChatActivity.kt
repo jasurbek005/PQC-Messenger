@@ -111,15 +111,41 @@ class LanChatActivity : Activity() {
             parent.addView(this, -1, -2)
         }
 
+    private val book by lazy { AddressBook(applicationContext) }
+
+    private fun changeContact(item: AddressBook.Item, action: ContactPanel.Action, name: String) {
+        loading?.cancel()
+        page("Kontakt yangilanmoqda…")
+        loading = scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    when (action) {
+                        ContactPanel.Action.NAME -> book.rename(item,name)
+                        ContactPanel.Action.UNBLOCK -> book.unblock(item)
+                        ContactPanel.Action.BLOCK, ContactPanel.Action.REMOVE -> {
+                            val deleting = action == ContactPanel.Action.REMOVE
+                            if (deleting) book.beginRemoval(item) else book.block(item)
+                            MailJobs.stopContact(applicationContext,item.pin)
+                            if (deleting) book.finishRemoval(item.pin)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                Toast.makeText(this@LanChatActivity,"Amal yakunlanmadi. Kontakt holatini tekshiring.",
+                    Toast.LENGTH_LONG).show()
+            }
+            contacts()
+        }
+    }
+
     private fun contacts() {
         loading?.cancel()
-        page("Tasdiqlangan kontaktlar")
+        page("Kontaktlar")
         loading = scope.launch {
             val peers = try {
                 withContext(Dispatchers.IO) {
-                    val vault = AndroidIdentityVault.open(applicationContext)
-                    vault.openOrProvision()
-                    vault.trustedPeers()
+                    book.list()
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -128,23 +154,15 @@ class LanChatActivity : Activity() {
                 button("Yopish") { finish() }
                 return@launch
             }
+            button("Kontakt qo‘shish • ID yoki QR") {
+                startActivity(Intent(this@LanChatActivity, PairingActivity::class.java))
+                finish()
+            }
             if (peers.isEmpty()) {
-                label("ID orqali ulang yoki taklifni bir marta skanerlang.")
-                button("Kontakt qo‘shish") {
-                    startActivity(Intent(this@LanChatActivity, PairingActivity::class.java))
-                    finish()
-                }
+                label("Hozircha kontakt yo‘q.")
                 return@launch
             }
-            label("Kontaktni tanlang. Doimiy suhbat va eski chat tarixi alohida saqlanadi.")
-            val list = LinearLayout(this@LanChatActivity).apply { orientation = LinearLayout.VERTICAL }
-            root.addView(ScrollView(this@LanChatActivity).apply { addView(list) }, -1, -1)
-            for (pin in peers) {
-                val grouped = pin.peer.uppercase().chunked(16).joinToString("\n") {
-                    it.chunked(4).joinToString(" ")
-                }
-                button(DeviceId.short(pin.peer) + "\n" + grouped, list) { history(pin) }.apply { typeface = Typeface.MONOSPACE }
-            }
+            ContactPanel(this@LanChatActivity, peers, { history(it.pin) }, this@LanChatActivity::changeContact).attach(root)
         }
     }
 

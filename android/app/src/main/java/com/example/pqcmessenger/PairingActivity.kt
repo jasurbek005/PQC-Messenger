@@ -104,12 +104,11 @@ class PairingActivity : Activity() {
         attempt = null
         page("Mening ID raqamim")
         label(DeviceId.short(local)).apply { textSize = 25f; setTextIsSelectable(true) }
-        label(server?.let { InternetRelay.host(it) } ?: "Server tanlanmagan")
+        label(server?.let { "Tanlangan server • " + InternetRelay.host(it) }
+            ?: "Birinchi marta kompyuterdagi server QR kodini yoki tanishingizning taklifini skanerlang.")
+        if (server == null) button("QR skanerlash") { requestScan() }
         button("Taklif yaratish • Mening QR kodim") { configured { meet(it, null) } }
-        button("QR skanerlash") {
-            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) scan()
-            else requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
-        }
+        if (server != null) button("QR skanerlash") { requestScan() }
         button("ID orqali ulanish") {
             configured { service ->
                 codeInput("Suhbatdosh ID raqami", 20) { input ->
@@ -119,8 +118,8 @@ class PairingActivity : Activity() {
                 }
             }
         }
-        button("Taklif matnini kiritish") { codeInput("PQCD1 taklifi", 270, ::join) }
-        button("Server kodini o‘zgartirish") { configure {} }
+        button("Taklif yoki server kodini kiritish") { codeInput("PQCD1 yoki PQCN1", 270, ::join) }
+        if (server != null) button("Server kodini o‘zgartirish") { configure {} }
         label("A telefonida taklif yarating. B telefonida QR ni bir marta skanerlang yoki yuborilgan taklifni kiriting.")
         label("ID bilan ulanish uchun ikkala telefonda bir xil server kodini tanlang.")
     }
@@ -140,8 +139,18 @@ class PairingActivity : Activity() {
     }
 
     private fun approve(code: String, next: (String) -> Unit) {
+        if (server == code) {
+            next(code)
+            return
+        }
+        val host = InternetRelay.host(code)
+        val message = when {
+            server != null -> "Avvalgi server yoki kirish kodi o‘zgaradi. Eski suhbatlar ko‘chmaydi."
+            host == "zufswxmeinjbexahmhri.supabase.co" -> "PQC Messenger loyihasining Supabase manzili."
+            else -> "Boshqa server. Manzilni taklif egasi bilan tekshiring."
+        }
         AlertDialog.Builder(this).setTitle("Serverni tekshiring")
-            .setMessage(InternetRelay.host(code) + "\n\nTanish server bo‘lsa davom eting.")
+            .setMessage(host + "\n\n" + message)
             .setNegativeButton("Bekor qilish", null)
             .setPositiveButton("Davom etish") { _, _ ->
                 work({
@@ -155,6 +164,14 @@ class PairingActivity : Activity() {
     }
 
     private fun join(text: String) {
+        if (text.startsWith("PQCN1|")) {
+            if (runCatching { InternetRelay.host(text) }.isFailure || !MailDisk.permanent(text)) {
+                notice("Doimiy server kodi kerak")
+                return
+            }
+            approve(text) { notice("Server tanlandi. Endi taklif yarating yoki ID kiriting.") }
+            return
+        }
         val parsed = runCatching { DeviceId.parse(text) }.getOrNull()
         if (parsed == null || parsed.second == local) notice("Boshqa qurilmaning taklifi kerak")
         else approve(parsed.first) { meet(it, parsed.second) }
@@ -166,8 +183,13 @@ class PairingActivity : Activity() {
         else notice("Kameraga ruxsat kerak")
     }
 
+    private fun requestScan() {
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) scan()
+        else requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
+    }
+
     private fun scan() {
-        page("Taklifni skanerlang")
+        page("Server yoki taklif QR kodini skanerlang")
         val preview = TextureView(this)
         panel.addView(preview, -1, (resources.displayMetrics.heightPixels * 0.6).toInt())
         button("Ortga") { home() }
@@ -220,19 +242,20 @@ class PairingActivity : Activity() {
                     }
                 } else confirm(result, service)
             } catch (_: TimeoutCancellationException) {
-                retry()
+                retry(service, target)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                retry()
+                retry(service, target)
             }
         }
     }
 
-    private fun retry() {
+    private fun retry(service: String, target: String?) {
         page("Bog‘lanib bo‘lmadi")
         label("Server ishlayotganini, ID to‘g‘riligini va birinchi telefon taklif oynasida ekanini tekshiring.")
-        button("Qayta urinish") { home() }
+        button("Qayta urinish") { meet(service, target) }
+        button("Ortga") { home() }
     }
 
     private fun confirm(result: DeviceId.Match, service: String) {

@@ -33,3 +33,11 @@ Manbadan yig‘ish uchun android katalogida ./gradlew -Pandroid.useAndroidX=true
 Bu yopiq kichik guruh uchun. Guruh kodi egasi uchrashuv oynasini band qila oladi. Kodni ommaga tarqatmang. Server trafik vaqti, ID, aloqa metama’lumotlari va tasdiq turini ko‘radi. Bitta qutiga 100 kutilayotgan xabar, bir kunda 200 xabar, jami 256 quti chegarasi qo‘yilgan. Bu hajm hisobidagi kafolat emas. Loyihaning umumiy bazasi va trafik kvotasini ham kuzating. Ulanishlar va so‘rovlar cheklangan. IP sarlavhasi mavjud bo‘lmasa ulanishlar umumiy limitni bo‘lishadi.
 
 Funksiya uzoq ulanishni 125 soniyadan so‘ng yopadi. Platforma bundan oldin ham yopishi mumkin. MailSync chatdagi ulanishni qayta ochadi. Birinchi juftlash uzilsa yangi taklif kerak. Xabarlar yetti kungacha olinadi. Free loyiha uzoq vaqt ishlatilmasa pauzaga tushishi mumkin. VPS uchun 13-E paketidagi backup.sh va ubuntu.sh ushbu variantda ishlatilmaydi.
+
+## 13-F • Server QR orqali birinchi sozlash
+
+Pilot 1.3.1 avvalgi 1.3 pilot paketini yangilaydi. 1.2 alohida qoladi. Yangi migratsiya kerak emas. Telefon sinovini yakuniy bosqichga qoldiring.
+
+Kali Linux uchun python3-tk va python3-qrcode kerak. Loyiha ildizidan python3 supabase/server_qr.py buyrug‘ini ishga tushiring. SQL Editor orqali olingan PQCN1 qatorini kichik oynaga joylang. Kodni terminalga yoki onlayn QR xizmatiga yubormang. Nusxa olish tarixidan ham o‘chiring. Dastur QR ni faylga yozmaydi. Oyna 60 soniyadan keyin yopiladi, lekin kirish kodi amal qilishda davom etadi.
+
+A telefonida “QR skanerlash” orqali kompyuterdagi kodni oling va server nomini tekshiring. “Taklif yaratish” ni bosing. B telefoni faqat A telefonining taklif QR kodini skanerlaydi. ID usuli uchun B ham server kodini oldindan sozlaydi. Ikkala telefonda 8 guruhni solishtiring. Kompyuter QR kodi va kontakt taklifi doimiy guruh ruxsatini o‘z ichiga oladi. Ularni ommaga tarqatmang. Server tanlangani tarmoq ulanishi tasdiqlanganini anglatmaydi.

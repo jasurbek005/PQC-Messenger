@@ -48,3 +48,18 @@ docker compose exec -T db pg_dump -U postgres -d pqc -Fc > "pqc-$(date +%Y%m%d-%
 Zaxira va .env ni alohida himoyalangan joyga ko‘chiring. Bo‘sh yangi serverga tiklash uchun avval o‘sha .env bilan faqat db xizmatini ishga tushiring. Baza tayyor bo‘lgach bo‘sh pqc bazasiga docker compose exec -T db pg_restore -U postgres -d pqc --exit-on-error < nusxa.dump orqali tiklang. So‘ng bash deploy.sh ni bajaring. Ishlayotgan bazaga nusxani ustidan yozmang.
 
 Yakuniy bosqichga APK yig‘ish, imzo mosligi, alohida tarmoqlardagi telefonlar, oflayn navbat, takroriy yetkazish, server qayta yuklanishi va cheklovlarni tekshirish qoldirilgan.
+
+## 13-C • Xabar holatlari
+
+Serverni 13-C manbasidan yangilang, so‘ng ikkala Android qurilmasini bir xil versiyaga o‘tkazing. Eski 13-A server yangi so‘rovlarni tushunmaydi. Yangilangan relay avvalgi 13-A va 13-B mijozlaridan oddiy qabul javobini ham qabul qiladi, lekin ulardan tasdiqlangan yetkazish belgisi kelmaydi. PostgreSQL ishga tushishda queue jadvaliga stage va proof ustunlarini qo‘shadi. Android mavjud xabarlarni saqlagan holda mail_status jadvalini yaratadi.
+
+- ◷ Navbatda — xabar telefonda saqlangan.
+- ✓ Server qabul qildi — server saqlash javobini yuborgan.
+- ✓✓ Yetkazildi — qabul qiluvchi telefon xabarni tekshirgan, mahalliy bazaga yozgan va tasdiq qaytargan.
+- Moviy ✓✓ Ko‘rildi — suhbat oynasi faol paytda xabarning oxirgi satri ekranda ko‘ringan. Bu odam matnni o‘qiganini isbotlamaydi.
+
+Ko‘rildi tasdig‘i har bir suhbatda dastlab o‘chiq. Uni yoqsangiz, ekranga chiqqan oldingi xabarlar ham tasdiqlanishi mumkin. O‘chirish telefondagi jo‘natilmagan ko‘rish tasdiqlarini bekor qiladi. Uzatilayotgan yoki yetkazilgan tasdiqni qaytarib bo‘lmaydi. Fon rejimi faqat yetkazish tasdig‘ini yaratadi.
+
+Tasdiqning shifrlangan tanasi xabar yo‘nalishi, identifikatori va shifrlangan xabar xeshiga bog‘langan. Server tasdiq turini va vaqtini ko‘ra oladi. Holat yuqoriga o‘zgaradi. Serverdagi yozuv muddati dastlabki jo‘natishdan 7 kun, shu sababli keyinroq ochilgan xabar tasdig‘i yuboruvchiga yetmasligi mumkin. Tasdiq yo‘qligi xabar o‘qilmaganini isbotlamaydi.
+
+Ushbu o‘zgarishlarga hali kompilyatsiya va qurilma sinovi o‘tkazilmagan.

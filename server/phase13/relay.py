@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS queue (
  created timestamptz NOT NULL DEFAULT now(),
  UNIQUE(box,mid)
 );
+ALTER TABLE queue ADD COLUMN IF NOT EXISTS proof bytea;
+ALTER TABLE queue ADD COLUMN IF NOT EXISTS stage smallint NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS receipts ON queue(box,slot) WHERE proof IS NOT NULL;
 CREATE INDEX IF NOT EXISTS pending ON queue(box,slot) WHERE payload IS NOT NULL;
 CREATE INDEX IF NOT EXISTS expires ON queue(created);
 """
@@ -146,6 +149,26 @@ async def mail(req):
                       AND payload IS NOT NULL AND created > now()-interval '7 days'
                       ORDER BY slot LIMIT 1""", reader)
                     result = bytes([3]) + row["mid"] + row["payload"] if row else OK
+                elif len(data) == 78 and data[0] in (4, 5):
+                    # Only the reader can remove a payload. Late delivery ACKs
+                    # cannot replace a read receipt. Retain stage after pickup.
+                    await db.execute("""UPDATE queue SET payload=NULL,proof=$4,stage=$5
+                        WHERE box=$1 AND mid=$2 AND digest=$3 AND stage < $5
+                        AND created > now()-interval '7 days'""",
+                        reader, data[1:17], data[17:49], data[49:], data[0]-3)
+                    result = OK
+                elif len(data) == 33 and data[0] == 6:
+                    row = await db.fetchrow("""SELECT mid,digest,proof FROM queue
+                        WHERE box=(SELECT reader FROM boxes WHERE writer=$1)
+                        AND proof IS NOT NULL AND created > now()-interval '7 days'
+                        ORDER BY slot LIMIT 1""", digest(data[1:]))
+                    result = bytes([6])+row["mid"]+row["digest"]+row["proof"] if row else OK
+                elif len(data) == 78 and data[0] == 7:
+                    # Compare the exact proof in case a read superseded delivery.
+                    await db.execute("""UPDATE queue SET proof=NULL
+                        WHERE box=(SELECT reader FROM boxes WHERE writer=$1)
+                        AND mid=$2 AND proof=$3""", digest(data[1:33]), data[33:49], data[49:])
+                    result = OK
                 elif len(data) == 49 and data[0] == 4:
                     await db.execute("""UPDATE queue SET payload=NULL
                        WHERE box=$1 AND mid=$2 AND digest=$3""", reader, data[1:17], data[17:])

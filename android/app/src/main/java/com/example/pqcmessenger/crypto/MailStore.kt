@@ -61,6 +61,9 @@ internal object MailDisk {
                     seq INTEGER PRIMARY KEY, thread TEXT NOT NULL, mid TEXT NOT NULL,
                     mine INTEGER NOT NULL, pending INTEGER NOT NULL, body BLOB,
                     UNIQUE(thread,mine,mid))""")
+                execSQL("""CREATE TABLE IF NOT EXISTS mail_status(
+                    thread TEXT NOT NULL, mine INTEGER NOT NULL, mid TEXT NOT NULL,
+                    stage INTEGER NOT NULL, proof BLOB, PRIMARY KEY(thread,mine,mid))""")
             }
         }
         db.beginTransaction()
@@ -170,6 +173,77 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
         db.execSQL("UPDATE messages SET pending=0 WHERE thread=? AND mine=1 AND mid=?", arrayOf(thread,id))
         trim(db)
     }
+    private fun rawId(id: String) = id.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+    private fun binding(sender: Boolean, id: String, digest: ByteArray) =
+        "PQCM/receipt/1/".toByteArray() + aad(sender,id) + digest
+
+    // The reverse direction key authenticates a statement about the original
+    // message. State 1 is durable receipt, state 2 is onscreen display.
+    private fun proof(db: SQLiteDatabase, id: String, body: ByteArray, stage: Int): ByteArray {
+        val digest = shaMail(body)
+        val tag = seal(SecretKeySpec(peer(db),32,32,"AES"), binding(false,id,digest),
+            byteArrayOf(stage.toByte()))
+        return byteArrayOf((stage+3).toByte()) + rawId(id) + digest + tag
+    }
+
+    fun shareRead() = current { MailDisk.read(it,"$thread/share")?.firstOrNull() == 1.toByte() }
+    fun shareRead(enabled: Boolean) = current { db ->
+        MailDisk.save(db,"$thread/share",byteArrayOf((if (enabled) 1 else 0).toByte()))
+        if (!enabled) db.execSQL("DELETE FROM mail_status WHERE thread=? AND mine=0 AND proof IS NOT NULL",
+            arrayOf(thread))
+    }
+
+    fun viewed(ids: Set<String>) = current { db ->
+        if (MailDisk.read(db,"$thread/share")?.firstOrNull() == 1.toByte()) {
+            for (id in ids) {
+                db.rawQuery("""SELECT body FROM messages WHERE thread=? AND mine=0 AND mid=?
+                    AND body IS NOT NULL AND NOT EXISTS(SELECT 1 FROM mail_status
+                    WHERE thread=? AND mine=0 AND mid=?)""", arrayOf(thread,id,thread,id)).use {
+                    if (it.moveToFirst()) {
+                        val body = it.getBlob(0)
+                        LanChat.receive(unseal(SecretKeySpec(own(db),64,32,"AES"),aad(false,id),body))
+                        db.execSQL("INSERT INTO mail_status VALUES(?,0,?,2,?)",
+                            arrayOf(thread,id,proof(db,id,body,2)))
+                    }
+                }
+            }
+        }
+    }
+
+    fun pendingRead(): Outgoing? = current { db ->
+        db.rawQuery("""SELECT mid,proof FROM mail_status WHERE thread=? AND mine=0
+            AND proof IS NOT NULL ORDER BY rowid LIMIT 1""", arrayOf(thread)).use {
+            if (it.moveToFirst()) Outgoing(it.getString(0),it.getBlob(1)) else null
+        }
+    }
+    fun readSent(id: String) = current { db ->
+        db.execSQL("UPDATE mail_status SET proof=NULL WHERE thread=? AND mine=0 AND mid=?",arrayOf(thread,id))
+    }
+
+    fun pollProof() = current { byteArrayOf(6) + peer(it).copyOfRange(0,32) }
+    fun applyProof(frame: ByteArray) = current { db ->
+        require(frame.size == 78 && frame[0].toInt() == 6)
+        val mid = frame.copyOfRange(1,17)
+        val id = hex(mid)
+        val digest = frame.copyOfRange(17,49)
+        val tag = frame.copyOfRange(49,78)
+        db.rawQuery("SELECT body FROM messages WHERE thread=? AND mine=1 AND mid=? AND body IS NOT NULL",
+            arrayOf(thread,id)).use {
+            if (it.moveToFirst() && shaMail(it.getBlob(0)).contentEquals(digest)) {
+                val stage = try {
+                    unseal(SecretKeySpec(own(db),64,32,"AES"),binding(true,id,digest),tag).single().toInt()
+                } catch (_: javax.crypto.BadPaddingException) { 0 }
+                if (stage in 1..2) {
+                    db.execSQL("INSERT OR IGNORE INTO mail_status VALUES(?,1,?,0,NULL)",arrayOf(thread,id))
+                    db.execSQL("UPDATE mail_status SET stage=max(stage,?) WHERE thread=? AND mine=1 AND mid=?",
+                        arrayOf(stage,thread,id))
+                    db.execSQL("UPDATE messages SET pending=0 WHERE thread=? AND mine=1 AND mid=?",arrayOf(thread,id))
+                }
+            }
+        }
+        byteArrayOf(7) + peer(db).copyOfRange(0,32) + mid + tag
+    }
+
     class Receipt(val ack: ByteArray, val fresh: Boolean)
     fun receive(frame: ByteArray): Receipt = current { db ->
         require(frame.size in 46..4141 && frame[0].toInt() == 3)
@@ -184,19 +258,29 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
             it.getInt(0) == 1
         }
         trim(db)
-        Receipt(byteArrayOf(4) + mid + shaMail(body), fresh)
+        Receipt(proof(db,id,body,1), fresh)
     }
-    fun history(): List<String> = current { db ->
+    class Row(val incoming: String?, val label: String, val text: String, val seen: Boolean)
+    fun history(): List<Row> = current { db ->
         val outgoing = SecretKeySpec(peer(db),32,32,"AES")
         val incoming = SecretKeySpec(own(db),64,32,"AES")
-        val rows = mutableListOf<String>()
-        db.rawQuery("""SELECT mid,mine,pending,body FROM messages WHERE thread=? AND body IS NOT NULL
+        val rows = mutableListOf<Row>()
+        db.rawQuery("""SELECT m.mid,m.mine,m.pending,m.body,coalesce(s.stage,0)
+            FROM messages m LEFT JOIN mail_status s USING(thread,mine,mid)
+            WHERE m.thread=? AND m.body IS NOT NULL
             ORDER BY seq DESC LIMIT 100""", arrayOf(thread)).use {
             while (it.moveToNext()) {
                 val mine = it.getInt(1) == 1
-                val prefix = if (!mine) "Kontakt" else if (it.getInt(2) == 1) "Navbatda" else "Server qabul qildi"
+                val stage = it.getInt(4)
+                val prefix = when {
+                    !mine -> "Kontakt"
+                    stage == 2 -> "✓✓ Ko‘rildi"
+                    stage == 1 -> "✓✓ Yetkazildi"
+                    it.getInt(2) == 1 -> "◷ Navbatda"
+                    else -> "✓ Server qabul qildi"
+                }
                 val plain = unseal(if (mine) outgoing else incoming, aad(mine,it.getString(0)),it.getBlob(3))
-                rows.add(prefix + "  •  " + LanChat.receive(plain))
+                rows.add(Row(if (mine || stage == 2) null else it.getString(0),prefix,LanChat.receive(plain),mine && stage == 2))
             }
         }
         rows.reversed()

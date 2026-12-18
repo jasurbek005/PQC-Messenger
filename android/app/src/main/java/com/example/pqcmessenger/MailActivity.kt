@@ -2,6 +2,10 @@ package com.example.pqcmessenger
 
 import android.app.Activity
 import android.graphics.Color
+import android.graphics.Rect
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.os.Bundle
 import android.text.InputFilter
 import android.text.InputType
@@ -25,6 +29,12 @@ class MailActivity : Activity() {
     private lateinit var input: EditText
     private lateinit var send: Button
     private lateinit var background: CheckBox
+    private lateinit var read: CheckBox
+    private var active: MailStore? = null
+    private var syncNow: MailSync? = null
+    private val ends = mutableMapOf<String,Int>()
+    private val captured = mutableSetOf<String>()
+    private var newest = ""
     private val contact by lazy { UUID.fromString(intent.getStringExtra("peer")) }
     private var epoch = 0
     private var render = 0
@@ -73,6 +83,14 @@ class MailActivity : Activity() {
             isSaveEnabled = false
         }
         root.addView(background)
+        read = CheckBox(this).apply {
+            text = "Ko‘rildi tasdig‘ini yuborish"
+            setTextColor(Color.WHITE)
+            isSaveEnabled = false
+            isEnabled = false
+        }
+        root.addView(read)
+        scroll.setOnScrollChangeListener { _, _, _, _, _ -> scheduleView() }
         root.addView(line(12f).apply { text = "Fon rejimida xabarlar kechikishi mumkin. Serverda 7 kungacha saqlanadi." })
         setContentView(root)
     }
@@ -81,8 +99,77 @@ class MailActivity : Activity() {
         val version = ++render
         val rows = withContext(Dispatchers.IO) { store.history() }
         if (version != render) return
-        transcript.text = rows.joinToString("\n\n").ifEmpty { "Hozircha xabar yo‘q" }
-        scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+        val bottom = !scroll.canScrollVertically(1) || newest.isEmpty()
+        val content = SpannableStringBuilder()
+        ends.clear()
+        for (row in rows) {
+            if (content.isNotEmpty()) content.append("\n\n")
+            val start = content.length
+            content.append(row.label)
+            if (row.seen) content.setSpan(ForegroundColorSpan(Color.rgb(101,190,255)),
+                start, content.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            content.append("  •  ").append(row.text)
+            row.incoming?.let { ends[it] = content.length - 1 }
+        }
+        newest = rows.lastOrNull()?.label.orEmpty()
+        if (content.isEmpty()) content.append("Hozircha xabar yo‘q")
+        if (transcript.text.toString() != content.toString()) transcript.text = content
+        scroll.post {
+            if (version == render) {
+                if (bottom) scroll.fullScroll(ScrollView.FOCUS_DOWN)
+                scheduleView()
+            }
+        }
+    }
+
+    private val observe = Runnable { captureVisible() }
+    private fun scheduleView() {
+        transcript.removeCallbacks(observe)
+        if (read.isChecked && active != null) transcript.postDelayed(observe, 450L)
+    }
+
+    private fun captureVisible() {
+        val store = active ?: return
+        if (!read.isEnabled || !read.isChecked || !hasWindowFocus() || !transcript.isShown ||
+            !lifecycleVisible || isFinishing) return
+        val rect = Rect()
+        val layout = transcript.layout ?: return
+        if (!transcript.getLocalVisibleRect(rect)) return
+        val ids = ends.filter { (id, offset) ->
+            val line = layout.getLineForOffset(offset)
+            id !in captured && layout.getLineTop(line) + transcript.totalPaddingTop >= rect.top &&
+                layout.getLineBottom(line) + transcript.totalPaddingTop <= rect.bottom
+        }.keys.toSet()
+        if (ids.isEmpty()) return
+        captured.addAll(ids)
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { store.viewed(ids) }
+                syncNow?.notifySend()
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                captured.removeAll(ids)
+                status.text = "Ko‘rildi tasdig‘i saqlanmadi"
+            }
+        }
+    }
+
+    private var lifecycleVisible = false
+    override fun onResume() {
+        super.onResume()
+        lifecycleVisible = true
+        scheduleView()
+    }
+
+    override fun onPause() {
+        lifecycleVisible = false
+        transcript.removeCallbacks(observe)
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(focused: Boolean) {
+        super.onWindowFocusChanged(focused)
+        if (focused && ::read.isInitialized) scheduleView()
     }
 
     override fun onStart() {
@@ -115,8 +202,36 @@ class MailActivity : Activity() {
                     }
                 }
                 MailJobs.lock(contact).withLock {
-                    show(store)
                     val sync = MailSync(store)
+                    active = store
+                    syncNow = sync
+                    read.isChecked = withContext(Dispatchers.IO) { store.shareRead() }
+                    read.isEnabled = true
+                    read.setOnClickListener {
+                        val enabled = read.isChecked
+                        read.isEnabled = false
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) { store.shareRead(enabled) }
+                                if (generation == epoch) {
+                                    captured.clear()
+                                    show(store)
+                                }
+                            } catch (e: CancellationException) { throw e }
+                            catch (_: Exception) {
+                                if (generation == epoch) {
+                                    read.isChecked = !enabled
+                                    status.text = "Sozlamani saqlab bo‘lmadi"
+                                }
+                            } finally {
+                                if (generation == epoch) {
+                                    read.isEnabled = true
+                                    scheduleView()
+                                }
+                            }
+                        }
+                    }
+                    show(store)
                     send.isEnabled = !submitting
                     send.setOnClickListener {
                         if (submitting) return@setOnClickListener
@@ -166,6 +281,14 @@ class MailActivity : Activity() {
 
     override fun onStop() {
         epoch++
+        render++
+        active = null
+        syncNow = null
+        ends.clear()
+        captured.clear()
+        newest = ""
+        read.isEnabled = false
+        read.setOnClickListener(null)
         worker?.cancel()
         MailJobs.leave(contact)
         background.isEnabled = false

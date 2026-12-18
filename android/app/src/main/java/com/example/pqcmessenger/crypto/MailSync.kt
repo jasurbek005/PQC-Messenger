@@ -69,6 +69,19 @@ internal class MailSync(private val store: MailStore) {
                             else -> throw IOException()
                         }
                     }
+                    val viewed = store.pendingRead()
+                    if (viewed != null) {
+                        if (!wire.ask(socket,viewed.frame).contentEquals(ok)) throw IOException()
+                        store.readSent(viewed.id)
+                        changed = true
+                    }
+                    val proof = wire.ask(socket, store.pollProof())
+                    if (!proof.contentEquals(ok)) {
+                        val consume = store.applyProof(proof)
+                        refresh()
+                        if (!wire.ask(socket,consume).contentEquals(ok)) throw IOException()
+                        changed = true
+                    }
                     val item = wire.ask(socket, byteArrayOf(3))
                     if (!item.contentEquals(ok)) {
                         val receipt = store.receive(item)
@@ -80,7 +93,7 @@ internal class MailSync(private val store: MailStore) {
                     status(notice)
                     if (background && (!changed || cycles >= 31)) return
                     if (++cycles >= 5) backoff = 1000L
-                    if (changed) delay(600) else withTimeoutOrNull(3000L) { wake.receive() }
+                    if (changed) delay(1000L) else withTimeoutOrNull(3000L) { wake.receive() }
                 }
             } catch (e: IOException) {
                 if (background) return

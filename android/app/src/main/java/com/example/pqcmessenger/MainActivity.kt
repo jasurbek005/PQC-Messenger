@@ -2,8 +2,7 @@ package com.example.pqcmessenger
 
 import android.app.AlertDialog
 import android.content.Intent
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
+import com.example.pqcmessenger.ui.PqcDesign
 import android.os.Bundle
 import android.view.View
 import android.widget.Button
@@ -28,6 +27,13 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+
+        window.statusBarColor = getColor(R.color.pqc_background)
+        window.navigationBarColor = getColor(R.color.pqc_background)
+
+        PqcDesign.primaryButton(findViewById<Button>(R.id.lanChat))
+        PqcDesign.primaryButton(findViewById<Button>(R.id.pairDevice))
+        PqcDesign.primaryButton(findViewById<Button>(R.id.newChatButton))
         findViewById<Button>(R.id.lanChat).setOnClickListener {
             startActivity(Intent(this, LanChatActivity::class.java))
         }
@@ -43,11 +49,12 @@ class MainActivity : AppCompatActivity() {
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars()
             )
+            val pad = PqcDesign.dp(this, 16)
             view.setPadding(
-                bars.left,
-                bars.top,
-                bars.right,
-                bars.bottom
+                bars.left + pad,
+                bars.top + pad,
+                bars.right + pad,
+                bars.bottom + pad
             )
             insets
         }
@@ -109,13 +116,12 @@ class MainActivity : AppCompatActivity() {
         val item = TextView(this).apply {
             text = conversation.title
             textSize = 17f
-            setTextColor(Color.WHITE)
-            setPadding(32, 28, 32, 28)
-
-            background = GradientDrawable().apply {
-                setColor(Color.rgb(31, 41, 55))
-                cornerRadius = 20f
-            }
+            setTextColor(getColor(R.color.pqc_text))
+            val pad = PqcDesign.dp(this@MainActivity, 16)
+            setPadding(pad, pad, pad, pad)
+            minHeight = PqcDesign.dp(this@MainActivity, 56)
+            isSaveEnabled = false
+            setBackgroundResource(R.drawable.pqc_surface)
 
             setOnClickListener {
                 openConversation(conversation.id)
@@ -131,7 +137,8 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply {
-            setMargins(0, 8, 0, 8)
+            val margin = PqcDesign.dp(this@MainActivity, 4)
+            setMargins(0, margin, 0, margin)
         }
 
         container.addView(item, params)

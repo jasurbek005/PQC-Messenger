@@ -1,57 +1,71 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/chatRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:background="#101827"
-    android:padding="20dp">
+    android:background="@color/pqc_background"
+    android:padding="12dp"
+    android:focusableInTouchMode="true">
 
-    <TextView
+    <LinearLayout
+        android:id="@+id/chatHeader"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Yangi suhbat"
-        android:textColor="#FFFFFF"
-        android:textStyle="bold"
-        android:textSize="24sp" />
+        android:orientation="vertical"
+        android:saveEnabled="false" />
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="#334155" />
 
     <ScrollView
         android:id="@+id/messagesScrollView"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:fillViewport="true">
+        android:fillViewport="true"
+        android:clipToPadding="false">
 
         <LinearLayout
             android:id="@+id/messagesContainer"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:paddingTop="16dp"
-            android:paddingBottom="16dp" />
+            android:paddingTop="12dp"
+            android:paddingBottom="12dp"
+            android:saveEnabled="false" />
 
     </ScrollView>
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="horizontal">
+        android:orientation="horizontal"
+        android:gravity="bottom"
+        android:paddingTop="6dp">
 
         <EditText
             android:id="@+id/messageInput"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:hint="Xabar yozing..."
-            android:inputType="textCapSentences|textMultiLine"
+            android:hint="Xabar yozing"
+            android:inputType="textCapSentences|textMultiLine|textNoSuggestions"
             android:minHeight="48dp"
-            android:textColor="#FFFFFF"
-            android:textColorHint="#A5B4C7" />
+            android:maxLines="4"
+            android:saveEnabled="false"
+            android:importantForAutofill="no"
+            android:textColor="@color/pqc_text"
+            android:textColorHint="@color/pqc_text_secondary" />
 
         <Button
             android:id="@+id/sendButton"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="Yuborish"
+            android:minHeight="48dp"
             android:textAllCaps="false" />
 
     </LinearLayout>

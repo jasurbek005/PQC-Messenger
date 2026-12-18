@@ -3,13 +3,16 @@ package com.example.pqcmessenger
 import android.app.Activity
 import android.graphics.Color
 import android.graphics.Rect
-import android.text.SpannableStringBuilder
-import android.text.Spanned
-import android.text.style.ForegroundColorSpan
 import android.os.Bundle
 import android.text.InputFilter
 import android.text.InputType
 import android.view.WindowManager
+import android.view.Gravity
+import android.view.View
+import com.example.pqcmessenger.ui.ChatDesign
+import com.example.pqcmessenger.ui.PqcDesign
+import com.example.pqcmessenger.ui.MailDisplayRow
+import com.example.pqcmessenger.ui.lastLineFullyVisible
 import android.widget.*
 import com.example.pqcmessenger.crypto.*
 import java.util.UUID
@@ -23,9 +26,9 @@ import android.os.Build
 class MailActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var worker: Job? = null
-    private lateinit var heading: TextView
+    private lateinit var heading: ChatDesign.Header
     private lateinit var status: TextView
-    private lateinit var transcript: TextView
+    private lateinit var transcript: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var input: EditText
     private lateinit var send: Button
@@ -33,9 +36,9 @@ class MailActivity : Activity() {
     private lateinit var read: CheckBox
     private var active: MailStore? = null
     private var syncNow: MailSync? = null
-    private val ends = mutableMapOf<String,Int>()
+    private val ends = mutableMapOf<String,TextView>()
     private val captured = mutableSetOf<String>()
-    private var newest = ""
+    private var rendered = emptyList<MailDisplayRow>()
     private val contact by lazy { UUID.fromString(intent.getStringExtra("peer")) }
     private var epoch = 0
     private var render = 0
@@ -44,26 +47,53 @@ class MailActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        val pad = (16 * resources.displayMetrics.density).toInt()
+        window.statusBarColor = getColor(R.color.pqc_background)
+        window.navigationBarColor = getColor(R.color.pqc_background)
+        val pad = PqcDesign.dp(this, 12)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad,pad,pad,pad)
-            setBackgroundColor(Color.rgb(16,24,39))
+            setBackgroundColor(getColor(R.color.pqc_background))
         }
         fun line(size: Float) = TextView(this).apply {
             textSize = size
             isSaveEnabled = false
-            setTextColor(Color.WHITE)
+            setTextColor(getColor(R.color.pqc_text_secondary))
             setPadding(0,pad/2,0,pad/2)
         }
-        heading = line(21f)
-        root.addView(heading)
+        heading = ChatDesign.header(root, "Internet suhbati", "Kontakt tekshirilmoqda…") { finish() }
         status = line(14f).apply { setTextColor(Color.rgb(94,234,212)) }
         root.addView(status)
-        transcript = line(16f)
-        scroll = ScrollView(this).apply { addView(transcript) }
+        val settings = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            isSaveEnabled = false
+            setBackgroundResource(R.drawable.pqc_surface)
+            setPadding(pad, pad/2, pad, pad/2)
+        }
+        val settingsButton = Button(this).apply {
+            text = "Suhbat sozlamalari"
+            ChatDesign.secondaryButton(this)
+            setOnClickListener {
+                val expanded = settings.visibility != View.VISIBLE
+                settings.visibility = if (expanded) View.VISIBLE else View.GONE
+                text = if (expanded) "Sozlamalarni yopish" else "Suhbat sozlamalari"
+                scheduleView()
+            }
+        }
+        root.addView(settingsButton, LinearLayout.LayoutParams(-1,-2))
+        root.addView(settings, LinearLayout.LayoutParams(-1,-2))
+        transcript = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            isSaveEnabled = false
+            setPadding(0, pad, 0, pad)
+        }
+        scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(transcript)
+        }
         root.addView(scroll, LinearLayout.LayoutParams(-1,0,1f))
-        val bar = LinearLayout(this)
+        val bar = LinearLayout(this).apply { gravity = Gravity.BOTTOM }
         input = EditText(this).apply {
             hint = "Xabar yozing"
             setTextColor(Color.WHITE)
@@ -76,22 +106,24 @@ class MailActivity : Activity() {
         send = Button(this).apply { text = "Yuborish"; isEnabled = false }
         bar.addView(send)
         root.addView(bar)
+        ChatDesign.composer(input, send)
         background = CheckBox(this).apply {
             text = "Fonda xabar olish va yuborish"
             setTextColor(Color.WHITE)
             isEnabled = false
             isSaveEnabled = false
         }
-        root.addView(background)
+        settings.addView(background)
         read = CheckBox(this).apply {
             text = "Ko‘rildi tasdig‘ini yuborish"
             setTextColor(Color.WHITE)
             isSaveEnabled = false
             isEnabled = false
         }
-        root.addView(read)
+        settings.addView(read)
         scroll.setOnScrollChangeListener { _, _, _, _, _ -> scheduleView() }
-        root.addView(line(12f).apply { text = "Fon rejimida xabarlar kechikishi mumkin. Serverda 7 kungacha saqlanadi." })
+        scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> scheduleView() }
+        settings.addView(line(12f).apply { text = "Fon rejimida xabarlar kechikishi mumkin. Serverda 7 kungacha saqlanadi." })
         setContentView(root)
     }
 
@@ -99,21 +131,21 @@ class MailActivity : Activity() {
         val version = ++render
         val rows = withContext(Dispatchers.IO) { store.history() }
         if (version != render) return
-        val bottom = !scroll.canScrollVertically(1) || newest.isEmpty()
-        val content = SpannableStringBuilder()
-        ends.clear()
-        for (row in rows) {
-            if (content.isNotEmpty()) content.append("\n\n")
-            val start = content.length
-            content.append(row.label)
-            if (row.seen) content.setSpan(ForegroundColorSpan(Color.rgb(101,190,255)),
-                start, content.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            content.append("  •  ").append(row.text)
-            row.incoming?.let { ends[it] = content.length - 1 }
+        val bottom = !scroll.canScrollVertically(1) || rendered.isEmpty()
+        val next = rows.map { row ->
+            MailDisplayRow(row.incoming, row.label, row.text, row.seen)
         }
-        newest = rows.lastOrNull()?.label.orEmpty()
-        if (content.isEmpty()) content.append("Hozircha xabar yo‘q")
-        if (transcript.text.toString() != content.toString()) transcript.text = content
+        // Keep the existing views when history is unchanged, avoiding scroll jumps.
+        if (rendered != next || transcript.childCount == 0) {
+            ends.clear()
+            transcript.removeAllViews()
+            if (next.isEmpty()) ChatDesign.empty(transcript, "Hozircha xabar yo‘q")
+            for (row in next) {
+                val body = ChatDesign.bubble(transcript, row.text, row.outgoing, row.label, row.seen)
+                row.receiptId?.let { ends[it] = body }
+            }
+            rendered = next
+        }
         scroll.post {
             if (version == render) {
                 if (bottom) scroll.fullScroll(ScrollView.FOCUS_DOWN)
@@ -132,13 +164,22 @@ class MailActivity : Activity() {
         val store = active ?: return
         if (!read.isEnabled || !read.isChecked || !hasWindowFocus() || !transcript.isShown ||
             !lifecycleVisible || isFinishing) return
-        val rect = Rect()
-        val layout = transcript.layout ?: return
-        if (!transcript.getLocalVisibleRect(rect)) return
-        val ids = ends.filter { (id, offset) ->
-            val line = layout.getLineForOffset(offset)
-            id !in captured && layout.getLineTop(line) + transcript.totalPaddingTop >= rect.top &&
-                layout.getLineBottom(line) + transcript.totalPaddingTop <= rect.bottom
+        if (transcript.isLayoutRequested || scroll.isLayoutRequested) return
+        val ids = ends.filter { (id, body) ->
+            if (id in captured || !body.isShown || body.isLayoutRequested || body.text.isEmpty()) {
+                false
+            } else {
+                val rect = Rect()
+                val layout = body.layout
+                if (layout == null || layout.lineCount == 0 || !body.getLocalVisibleRect(rect)) {
+                    false
+                } else {
+                    val line = layout.getLineForOffset(body.text.length - 1)
+                    lastLineFullyVisible(rect.top, rect.bottom,
+                        layout.getLineTop(line) + body.totalPaddingTop,
+                        layout.getLineBottom(line) + body.totalPaddingTop)
+                }
+            }
         }.keys.toSet()
         if (ids.isEmpty()) return
         captured.addAll(ids)
@@ -187,7 +228,7 @@ class MailActivity : Activity() {
                     MailStore(app, pin)
                 }
                 val alias = withContext(Dispatchers.IO) { AddressBook(applicationContext).name(store.pin) }
-                heading.text = alias.ifEmpty { "Internet" } + "  •  " + DeviceId.short(store.pin.peer)
+                heading.identity(alias.ifEmpty { "Internet suhbati" }, "Kontakt · " + DeviceId.short(store.pin.peer))
                 background.isChecked = MailJobs.enabled(applicationContext,store.pin)
                 background.isEnabled = true
                 background.setOnClickListener {
@@ -273,7 +314,10 @@ class MailActivity : Activity() {
                 if (generation == epoch) {
                     send.isEnabled = false
                     if (!currentCoroutineContext().isActive) {
-                        transcript.text = ""
+                        ends.clear()
+                        rendered = emptyList()
+                        transcript.removeCallbacks(observe)
+                        transcript.removeAllViews()
                         finish()
                     }
                 }
@@ -295,7 +339,8 @@ class MailActivity : Activity() {
         syncNow = null
         ends.clear()
         captured.clear()
-        newest = ""
+        rendered = emptyList()
+        transcript.removeCallbacks(observe)
         read.isEnabled = false
         read.setOnClickListener(null)
         worker?.cancel()
@@ -304,7 +349,7 @@ class MailActivity : Activity() {
         background.setOnClickListener(null)
         send.isEnabled = false
         send.setOnClickListener(null)
-        transcript.text = ""
+        transcript.removeAllViews()
         super.onStop()
     }
 

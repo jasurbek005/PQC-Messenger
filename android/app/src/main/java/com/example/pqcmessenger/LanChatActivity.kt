@@ -10,7 +10,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputFilter
 import android.text.InputType
@@ -20,6 +19,7 @@ import android.view.WindowManager
 import android.widget.*
 import com.example.pqcmessenger.crypto.*
 import com.example.pqcmessenger.lan.Scanner
+import com.example.pqcmessenger.ui.ChatDesign
 import kotlinx.coroutines.*
 
 /** Foreground-only conversation. No relay credential or transcript in saved state. */
@@ -124,7 +124,7 @@ class LanChatActivity : Activity() {
         }
     }
 
-    private fun page(title: String) {
+    private fun page(title: String, subtitle: String? = null, back: (() -> Unit)? = null) {
         scanner?.close()
         scanner = null
         root = LinearLayout(this).apply {
@@ -133,7 +133,9 @@ class LanChatActivity : Activity() {
             setPadding(dp(16), dp(16), dp(16), dp(10))
         }
         setContentView(root)
-        label(title).apply { textSize = 22f; setTypeface(null, Typeface.BOLD) }
+        if (subtitle != null && back != null) {
+            ChatDesign.header(root, title, subtitle, back)
+        } else label(title).apply { textSize = 22f; setTypeface(null, Typeface.BOLD) }
     }
 
     private fun label(value: String, parent: LinearLayout = root) = TextView(this).apply {
@@ -218,7 +220,7 @@ class LanChatActivity : Activity() {
 
     private fun history(pin: IdentityVault.Pin, clear: Boolean = false) {
         loading?.cancel()
-        page("Eski chat tarixi  •  " + pin.peer.take(16).uppercase())
+        page("Kontakt " + pin.peer.take(16).uppercase(), "LAN va eski chat tarixi") { contacts() }
         val notice = label("Tarix ochilmoqda…")
         loading = scope.launch {
             val hasMail = try {
@@ -247,11 +249,8 @@ class LanChatActivity : Activity() {
             val format = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
             for (entry in entries) {
                 val who = if (entry.outgoing) "Men" else "Kontakt"
-                label(who + "  •  " + format.format(Date(entry.time)), feed).apply {
-                    setTextColor(mint)
-                    textSize = 12f
-                }
-                label(entry.text, feed)
+                ChatDesign.bubble(feed, entry.text, entry.outgoing,
+                    who + " · " + format.format(Date(entry.time)))
             }
             scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
             button("ID yoki QR orqali ulanish") {
@@ -323,12 +322,12 @@ class LanChatActivity : Activity() {
 
     private fun connect(pin: IdentityVault.Pin, code: String) {
         val mode = if (code.startsWith("PQCN1|")) "Internet" else "LAN"
-        page("$mode  •  " + pin.peer.take(16).uppercase())
+        page("Kontakt " + pin.peer.take(16).uppercase(), "$mode · vaqtinchalik suhbat") { disconnect() }
         val status = label("Ulanmoqda • Ikkinchi telefonni kuting")
         val feed = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scroll = ScrollView(this).apply { addView(feed) }
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        val row = LinearLayout(this)
+        val row = LinearLayout(this).apply { gravity = Gravity.BOTTOM }
         root.addView(row, -1, -2)
         val input = EditText(this).apply {
             isEnabled = false
@@ -344,22 +343,12 @@ class LanChatActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(-2, -2)
             isEnabled = false
         }
-        button("Suhbatni yopish") { disconnect() }
+        ChatDesign.composer(input, send)
+        button("Suhbatni yopish") { disconnect() }.apply { ChatDesign.secondaryButton(this) }
 
         fun bubble(text: String, mine: Boolean) {
             if (feed.childCount >= LanHistory.LIMIT) feed.removeViewAt(0)
-            label(text, feed).apply {
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(14).toFloat()
-                    setColor(if (mine) Color.rgb(17, 94, 89) else Color.rgb(45, 59, 80))
-                }
-                maxWidth = (resources.displayMetrics.widthPixels * .78).toInt()
-                setPadding(dp(12), dp(9), dp(12), dp(9))
-                layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
-                    gravity = if (mine) Gravity.END else Gravity.START
-                    bottomMargin = dp(7)
-                }
-            }
+            ChatDesign.bubble(feed, text, mine, if (mine) "Men" else "Kontakt")
             scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
         }
 

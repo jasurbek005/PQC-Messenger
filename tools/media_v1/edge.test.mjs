@@ -95,3 +95,38 @@ if(process.env.PQCM_FIXTURE_SOCKET) test('isolated SQL via role and Fetch',async
  assert.deepEqual(await call(15,fill(2)),chunk);await call(16,proof);
  assert.deepEqual((await call(13)).subarray(11),proof);await call(18,undefined,409);
 });
+
+test('streamed overflow without content-length',async()=>{
+ const stream=new ReadableStream({start(c){ c.enqueue(fill(143360)); c.enqueue(fill(1)); c.close(); }});
+ assert.equal((await reject(request(stream))).status,413);
+});
+test('fragmented header accepted',async()=>{
+ const data=frame(3,fill(32,1));
+ const stream=new ReadableStream({start(c){
+  for(let i=0;i<data.length;i+=7) c.enqueue(data.subarray(i,i+7));
+  c.close();
+ }});
+ assert.equal((await run()(request(stream))).status,200);
+});
+test('combined duplicate content length rejected',async()=>{
+ const headers=new Headers(hdr);
+ headers.append('content-length','102');headers.append('content-length','102');
+ assert.equal((await reject(request(frame(13),headers))).status,400);
+});
+test('duplicate bearer values rejected',async()=>{
+ const headers=new Headers(hdr); headers.append('Authorization',hdr.authorization);
+ assert.equal((await reject(request(frame(13),headers))).status,401);
+});
+test('invalid committed mask fails closed',async()=>{
+ const r=await run({code:200,state:3,mask:5,deadline:123,proof:null})(request(frame(13)));
+ assert.equal(r.status,503);
+});
+test('chunk index must match request',async()=>{
+ const r=await run({code:200,index:1,chunk:'00'.repeat(17)})(request(frame(15,fill(2))));
+ assert.equal(r.status,503);
+});
+test('no database message in error response',async()=>{
+ const h=handler({admit:async()=>true,dispatch:async()=>{throw Error('synthetic-private-text')}});
+ const r=await h(request(frame(13)));
+ assert.equal(r.status,503);assert.equal(await r.text(),'');assert.equal(r.headers.get('cache-control'),'no-store');
+});

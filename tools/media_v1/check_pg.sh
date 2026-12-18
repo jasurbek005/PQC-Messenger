@@ -35,6 +35,8 @@ echo 'Parallel quota test PASS'
 echo '14-C4-A LOCAL POSTGRESQL TESTS PASS'
 sql -f tools/media_v1/test_edge.sql
 echo 'Restricted role and SQL rate checks PASS'
+sql -f tools/media_v1/test_harden.sql
+echo "14-C4-C ROLE AND MAINTENANCE TESTS PASS"
 echo "=== COMPILE TYPESCRIPT TO JAVASCRIPT ==="
 
 tsc --strict \
@@ -58,3 +60,4 @@ echo "=== EXECUTE EDGE TESTS ==="
 
 PQCM_FIXTURE_SOCKET="$base" node --test "$base/edge.test.mjs"
 echo '14-C4-B LOCAL FETCH AND POSTGRESQL TESTS PASS'
+echo '14-C4-C LOCAL REGRESSION PASS'

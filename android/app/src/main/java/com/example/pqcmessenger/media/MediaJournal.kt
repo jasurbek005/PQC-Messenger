@@ -6,7 +6,7 @@ import java.io.Closeable
 import java.io.File
 
 /**
- * Private ciphertext ledger, not a trust/crypto API. Only the future pin-gated
+ * Private ciphertext ledger, not a trust/crypto API. Only the pin-gated
  * coordinator may call it, after authenticating incoming metadata/chunks.
  * No UI, network, or plaintext storage. One instance per process/database.
  */
@@ -166,12 +166,32 @@ internal class MediaJournal private constructor(private val db: SQLiteDatabase) 
             }
     }
 
+    @Synchronized fun stage(scope: MediaScope, transferId: ByteArray): MediaStage = tx {
+        checkNotNull(row(scope, MediaStoragePolicy.id(transferId))).stage
+    }
+
+    /** Only after binding a valid reverse-direction proof to the stored manifest. */
+    @Synchronized fun delivered(scope: MediaScope, transferId: ByteArray, proof: ByteArray) {
+        require(scope.direction == MediaDirection.OUTGOING && proof.size == MediaStoragePolicy.PROOF_BYTES)
+        val id = MediaStoragePolicy.id(transferId)
+        tx {
+            when (checkNotNull(row(scope, id)).stage) {
+                MediaStage.READY -> db.execSQL("UPDATE transfers SET stage='DELIVERED',proof=? WHERE id=?",
+                    arrayOf(proof, id))
+                MediaStage.DELIVERED -> db.rawQuery("SELECT proof FROM transfers WHERE id=?", arrayOf(id)).use {
+                    check(it.moveToFirst() && it.getBlob(0).contentEquals(proof))
+                }
+                else -> error("Transfer unavailable")
+            }
+        }
+    }
+
     @Synchronized fun discard(scope: MediaScope, transferId: ByteArray) {
         val id = MediaStoragePolicy.id(transferId)
         tx { if (row(scope, id) != null) tombstone("id", id) }
     }
 
-    /** Called only by the future deletion hook once the vault is DELETING. */
+    /** Called only by the deletion hook once the vault is DELETING. */
     @Synchronized fun forgetContact(contact: java.util.UUID) {
         tx { tombstone("contact", MediaScope.contactHash(contact)) }
     }

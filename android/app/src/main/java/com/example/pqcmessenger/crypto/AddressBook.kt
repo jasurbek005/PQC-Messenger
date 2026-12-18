@@ -58,7 +58,7 @@ internal class AddressBook(private val ctx: Context) {
         } else vault.setLocalState(item.contact,LocalState.DELETING)
     }
 
-    // The vault retains DELETING until both stores have been cleaned. A
+    // The vault retains DELETING until all stores have been cleaned. A
     // restart can retry this operation without restoring access to the pin.
     fun finishRemoval(pin: Pin) {
         check(Contact(pin,LocalState.DELETING) in vault.contacts())
@@ -68,6 +68,7 @@ internal class AddressBook(private val ctx: Context) {
             db.execSQL("DELETE FROM mail_status WHERE thread LIKE ?",arrayOf(prefix))
             db.execSQL("DELETE FROM secrets WHERE k LIKE ? OR k=?",arrayOf(prefix,key(pin)))
         }
+        com.example.pqcmessenger.media.AndroidMediaStorage.forget(ctx, pin.contact)
         AndroidLanHistory.forget(ctx,pin.contact)
         vault.finishDeletion(pin)
     }

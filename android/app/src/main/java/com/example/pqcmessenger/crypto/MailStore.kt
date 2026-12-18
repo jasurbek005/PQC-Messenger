@@ -106,6 +106,13 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
     // and the independent payload key cross the confirmed PQCM channel.
     private fun own(db: SQLiteDatabase) = checkNotNull(MailDisk.read(db, "$thread/own"))
     private fun peer(db: SQLiteDatabase) = checkNotNull(MailDisk.read(db, "$thread/peer"))
+    // The coordinator owns these fresh decrypted arrays and wipes them after use.
+    fun media() = com.example.pqcmessenger.media.MediaTransfers(
+        vault, pin, { com.example.pqcmessenger.media.AndroidMediaStorage.open(ctx) }
+    ) { outgoing ->
+        current { db -> if (outgoing) peer(db) else own(db) }
+    }
+
     fun offer(service: String): ByteArray = current { db ->
         require(MailDisk.permanent(service))
         val old = MailDisk.read(db, "$thread/server")?.decodeToString()

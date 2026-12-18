@@ -11,21 +11,38 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** Single-process owner. No call sites until the pin-gated C3-B integration. */
+/** Single-process owner. Lock order: vault, storage owner, journal. */
 internal object AndroidMediaStorage {
     private const val ALIAS = "pqcm_media_journal_v1"
     private val label = "PQCM/media/journal/1".toByteArray(Charsets.US_ASCII)
     private var journal: MediaJournal? = null
 
+    @Synchronized fun forget(context: Context, contact: java.util.UUID) {
+        // Do not provision a new key or journal just to remove a text-only contact.
+        if (journal == null && !File(context.applicationContext.noBackupFilesDir, "media14.sqlite").exists()) {
+            val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            check(!keys.containsAlias(ALIAS)) { "Missing media ledger" }
+            return
+        }
+        open(context).forgetContact(contact)
+    }
+
     @Synchronized fun open(context: Context): MediaJournal {
         journal?.let { return it }
         val file = File(context.applicationContext.noBackupFilesDir, "media14.sqlite")
+        return openFile(file, ALIAS).also { journal = it }
+    }
+
+    internal fun isolated(context: Context, id: java.util.UUID): MediaJournal =
+        openFile(File(context.cacheDir, "media-test-$id.sqlite"), "pqcm_media_test_$id")
+
+    private fun openFile(file: File, alias: String): MediaJournal {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val hasKey = store.containsAlias(ALIAS)
+        val hasKey = store.containsAlias(alias)
         check(file.exists() == hasKey) { "Media journal/key missing; do not reset" }
-        val key = if (hasKey) store.getKey(ALIAS, null) as SecretKey else
+        val key = if (hasKey) store.getKey(alias, null) as SecretKey else
             KeyGenerator.getInstance("AES", "AndroidKeyStore").apply {
-                init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                     .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                     .setRandomizedEncryptionRequired(true).build())
@@ -44,6 +61,6 @@ internal object AndroidMediaStorage {
                 doFinal(box, 12, box.size - 12)
             }
             try { check(MessageDigest.isEqual(plain, label)) } finally { plain.fill(0) }
-        }.also { journal = it }
+        }
     }
 }

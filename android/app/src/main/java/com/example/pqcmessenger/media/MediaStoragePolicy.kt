@@ -4,7 +4,7 @@ import java.nio.ByteBuffer
 import java.util.UUID
 
 internal enum class MediaDirection { OUTGOING, INCOMING }
-internal enum class MediaStage { ENCODING, RECEIVING, READY, PROOF_RESERVED, PROOF_READY, TOMBSTONE }
+internal enum class MediaStage { ENCODING, RECEIVING, READY, PROOF_RESERVED, PROOF_READY, DELIVERED, TOMBSTONE }
 
 internal object MediaStoragePolicy {
     const val BUDGET = 32 * 1024 * 1024

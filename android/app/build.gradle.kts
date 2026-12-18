@@ -14,6 +14,9 @@ android {
 
     defaultConfig {
         applicationId = "com.example.pqcmessenger.idchat"
+        if (providers.gradleProperty("pqcPilot").orNull == "true") {
+            applicationId = "com.example.pqcmessenger.idchat.pilot"
+        }
         minSdk = 24
         targetSdk = 34
         versionCode = 4

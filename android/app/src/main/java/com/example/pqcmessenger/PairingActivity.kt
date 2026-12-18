@@ -188,7 +188,9 @@ class PairingActivity : Activity() {
                         val image = bitmap(invite)
                         withContext(Dispatchers.Main) {
                             page("Mening ID • " + DeviceId.short(local))
-                            label("Ikkinchi telefon uchun bitta QR • 3 daqiqa")
+                            val duration = if (InternetRelay.host(service).endsWith(".supabase.co"))
+                                "90 soniya" else "3 daqiqa"
+                            label("Ikkinchi telefon uchun bitta QR • $duration")
                             panel.addView(ImageView(this@PairingActivity).apply {
                                 adjustViewBounds = true
                                 setImageBitmap(image)

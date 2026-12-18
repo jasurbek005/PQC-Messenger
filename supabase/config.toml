@@ -1,0 +1,4 @@
+project_id = "pqc-messenger"
+
+[functions.pqc-relay]
+verify_jwt = false

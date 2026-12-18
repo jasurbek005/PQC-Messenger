@@ -58,7 +58,9 @@ public final class InternetRelay {
             .followRedirects(false).followSslRedirects(false)
             .retryOnConnectionFailure(false).connectTimeout(15, TimeUnit.SECONDS)
             .pingInterval(20, TimeUnit.SECONDS).build();
-        Request request = new Request.Builder().url("wss://" + f[1] + path)
+        String prefix = f[1].matches("[a-z0-9]{20}\\.supabase\\.co")
+            ? "/functions/v1/pqc-relay" : "";
+        Request request = new Request.Builder().url("wss://" + f[1] + prefix + path)
             .header("Authorization", "Bearer " + f[2]).build();
         return client.newWebSocket(request, listener);
     }

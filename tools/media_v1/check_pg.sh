@@ -33,3 +33,28 @@ wait "$first"; wait "$second"
 diff -u <(printf '200\n429\n') <(sort "$base/8" "$base/9")
 echo 'Parallel quota test PASS'
 echo '14-C4-A LOCAL POSTGRESQL TESTS PASS'
+sql -f tools/media_v1/test_edge.sql
+echo 'Restricted role and SQL rate checks PASS'
+echo "=== COMPILE TYPESCRIPT TO JAVASCRIPT ==="
+
+tsc --strict \
+    --target es2022 \
+    --module esnext \
+    --lib es2022,dom \
+    --outDir "$base" \
+    supabase/media-local/edge/handler.ts
+
+mv "$base/handler.js" "$base/handler.mjs"
+
+sed 's|../../supabase/media-local/edge/handler\.ts|./handler.mjs|g' \
+    tools/media_v1/edge.test.mjs \
+    > "$base/edge.test.mjs"
+
+grep -Fq './handler.mjs' "$base/edge.test.mjs"
+
+echo "TYPESCRIPT COMPILATION: PASS"
+
+echo "=== EXECUTE EDGE TESTS ==="
+
+PQCM_FIXTURE_SOCKET="$base" node --test "$base/edge.test.mjs"
+echo '14-C4-B LOCAL FETCH AND POSTGRESQL TESTS PASS'

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#33000000">
+    <item>
+        <selector>
+            <item android:state_enabled="false">
+                <shape>
+                    <solid android:color="@color/pqc_border"/>
+                    <corners android:radius="@dimen/pqc_radius_md"/>
+                </shape>
+            </item>
+            <item>
+                <shape>
+                    <solid android:color="@color/pqc_primary"/>
+                    <corners android:radius="@dimen/pqc_radius_md"/>
+                </shape>
+            </item>
+        </selector>
+    </item>
+</ripple>

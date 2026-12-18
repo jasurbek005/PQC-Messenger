@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="pqc_space_xs">4dp</dimen>
+    <dimen name="pqc_space_sm">8dp</dimen>
+    <dimen name="pqc_space_md">12dp</dimen>
+    <dimen name="pqc_space_lg">16dp</dimen>
+    <dimen name="pqc_space_xl">24dp</dimen>
+    <dimen name="pqc_radius_sm">8dp</dimen>
+    <dimen name="pqc_radius_md">14dp</dimen>
+    <dimen name="pqc_radius_lg">20dp</dimen>
+    <dimen name="pqc_touch_target">48dp</dimen>
+    <dimen name="pqc_text_caption">12sp</dimen>
+    <dimen name="pqc_text_body">16sp</dimen>
+    <dimen name="pqc_text_title">22sp</dimen>
+    <dimen name="pqc_text_heading">28sp</dimen>
+</resources>

@@ -73,3 +73,34 @@ Bloklash faqat ushbu telefonga taalluqli. Xabarlar va kalitlar saqlanadi, fon ja
 O‘chirish tasdiqlangach, shu qurilmadagi kontakt, uning nomi, LAN arxivi, doimiy yozishmalar, pochta kalitlari, tasdiqlar va xabar navbati olib tashlanadi. Ushbu amal server qutisi, boshqa telefon, tizim zaxiralari yoki alohida sessiya jurnallarini o‘chirmaydi. Diskdan qayta tiklab bo‘lmaslik kafolatlanmaydi. Jarayon uzilsa, Kontaktlar ro‘yxatidan o‘chirishni yana tanlang. Eski pochta kalitlarini almashtirishga ruxsat berilmaydi. Yangidan juftlash uchun ikkinchi qurilmada ham o‘sha kontaktni o‘chirish kerak. Bu ikkinchi qurilmaning ham mahalliy tarixini yo‘qotadi. Tarix kerak bo‘lsa bloklashni tanlang.
 
 13-C ilovasi bloklangan va o‘chirish jarayonidagi holatlarni tanimaydi. Bunday yozuvlar bor paytda eski versiyaga qaytmang. 13-D server protokolini o‘zgartirmaydi. APK va qurilmadagi sinovlar hali bajarilmagan.
+
+## 13-E • Alohida Ubuntu 24.04 serveriga joylash
+
+Ushbu bo‘lim 13-C arxivi o‘rniga yangilangan Git kodidan server paketini yaratadi. Paket tuzish hech qanday faylni internetga yubormaydi.
+
+1. Kali kompyuterida patch saqlanganidan keyin repozitoriy ildizidan `bash server/phase13/package.sh` buyrug‘ini bajaring. Chiqqan papka ichida arxiv va SHA256SUMS bo‘ladi.
+2. Alohida Ubuntu 24.04 LTS server kerak. Bepul variant uchun https://www.oracle.com/cloud/free/ sahifasidagi hisob ochish tartibidan foydalanish mumkin. VM yaratishda bepul belgilangan resurslarni tanlang. Namunaviy o‘lcham A1.Flex, 1 OCPU, 4 GB RAM, standart 50 GB disk. Narxni yaratishdan oldin tekshiring. Bepul resurs bo‘lmasa xaridni davom ettirmang. SSH kalit juftligining faqat .pub qismini provayderga kiriting.
+3. Ommaviy IPv4 manzili bor public subnet tanlang. Internet uchun TCP 80 va 443, faqat boshqaruvchi IP manzilingiz uchun TCP 22 kirishiga ruxsat bering. Qolgan portlarni ochmang. Bu qoidalar provayder tarmog‘i va serverdagi xavfsizlik devoriga mos bo‘lishi kerak. Skript xavfsizlik devorini o‘zgartirmaydi.
+4. https://www.duckdns.org/ orqali bo‘sh nom tanlab, IPv4 yozuviga serverning ommaviy IP manzilini kiriting. Boshqa serverga qaragan IPv6 yozuvi qolmasin. IP o‘zgarganda DuckDNS yozuvini yangilang. Token bu skriptga kerak emas.
+5. Kali terminalida arxiv turgan papkaga o‘ting. Quyidagi misollardagi 192.0.2.10, kalit yo‘li va domenni almashtiring. SSH server kalit izini provayder konsoli orqali solishtiring.
+
+```bash
+ssh -i ~/.ssh/pqc13 ubuntu@192.0.2.10 'mkdir -p -m 700 ~/pqc-upload'
+scp -i ~/.ssh/pqc13 pqc-server.tar.gz SHA256SUMS ubuntu@192.0.2.10:pqc-upload/
+ssh -i ~/.ssh/pqc13 ubuntu@192.0.2.10
+```
+
+6. Keyingi buyruqlar server terminaliga tegishli. Alohida serverda Docker o‘rnatiladi. Postgres va relay ichki tarmoqda qoladi. Caddy 80 va 443 portlarini egallaydi.
+
+```bash
+cd ~/pqc-upload
+sha256sum -c SHA256SUMS &&
+tar -xzf pqc-server.tar.gz &&
+sudo bash server/phase13/ubuntu.sh sizning-nomingiz.duckdns.org
+```
+
+Chiqqan PQCN1 qatorini chatga, skrinshotga yoki Git ga qo‘ymang. Kod chiqishi domen, TLS yoki xabar almashish ishlaganini tasdiqlamaydi. Yangi serverga Android ulanadigan sinov oxirgi bosqichda qilinadi.
+
+7. O‘rnatilgan katalog /opt/pqc13/server/phase13. Har kuni server vaqti bilan 03:30 dan boshlab 10 daqiqalik oraliqda PostgreSQL nusxasi /var/backups/pqc13 ga yoziladi. Yetti kunlik mahalliy nusxalar saqlanadi. Eski nusxalar keyingi muvaffaqiyatli yozishdan so‘ng o‘chadi. Server yo‘qolsa shu diskdagi nusxa ham yo‘qoladi. .env fayli va kerakli dump nusxasini serverdan tashqarida alohida himoyalangan joyda saqlang. Skript ularni tashqariga jo‘natmaydi. Yangilashda yangi arxiv bilan 5–6 qadamlarni o‘sha domen uchun takrorlang. Yangilashdan oldin ishlayotgan bazadan nusxa olinadi.
+
+Ushbu o‘rnatish jarayoni hali bajarilmagan. Bepul server resursi va uzluksiz ishlash kafolatlanmaydi.

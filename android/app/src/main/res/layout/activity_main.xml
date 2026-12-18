@@ -1,89 +1,157 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/main"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
     android:background="@color/pqc_background"
-    android:padding="20dp">
+    android:fillViewport="true"
+    android:clipToPadding="false"
+    android:padding="16dp">
 
-    <TextView
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="PQC Messenger"
-        android:textColor="@color/pqc_text"
-        android:textSize="28sp"
-        android:textStyle="bold" />
+        android:orientation="vertical"
+        android:focusableInTouchMode="true">
 
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:text="Private communication • Internet &amp; LAN"
-        android:textColor="@color/pqc_text_secondary"
-        android:textSize="14sp" />
-
-    <Button
-        android:id="@+id/lanChat"
-        android:layout_marginTop="8dp"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Kontaktlar va tarix"
-        android:textAllCaps="false" />
-
-    <Button
-        android:id="@+id/pairDevice"
-        android:layout_marginTop="8dp"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="QR / ID orqali ulanish"
-        android:textAllCaps="false" />
-
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:text="Mahalliy suhbatlar"
-        android:textColor="@color/pqc_text"
-        android:textSize="22sp"
-        android:textStyle="bold" />
-
-    <FrameLayout
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:layout_marginTop="12dp">
-
-        <ScrollView
+        <TextView
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:fillViewport="true">
+            android:layout_height="wrap_content"
+            android:text="PQC Messenger"
+            android:textColor="@color/pqc_text"
+            android:textSize="28sp"
+            android:textStyle="bold" />
 
-            <LinearLayout
-                android:id="@+id/conversationsContainer"
-                android:layout_width="match_parent"
+        <Button
+            android:id="@+id/pairDevice"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:minHeight="48dp"
+            android:text="Kontakt qo‘shish · QR / ID"
+            android:textAllCaps="false" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginTop="8dp">
+
+            <Button
+                android:id="@+id/lanChat"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:orientation="vertical" />
+                android:layout_weight="1"
+                android:layout_marginEnd="4dp"
+                android:text="Kontaktlar"
+                android:textAllCaps="false" />
 
-        </ScrollView>
+            <Button
+                android:id="@+id/newChatButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="4dp"
+                android:text="Mahalliy suhbat +"
+                android:textAllCaps="false" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="Suhbatlar"
+            android:textSize="22sp"
+            android:textStyle="bold"
+            android:textColor="@color/pqc_text" />
+
+        <EditText
+            android:id="@+id/homeSearch"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:minHeight="48dp"
+            android:background="@drawable/pqc_surface"
+            android:hint="Ism yoki ID bo‘yicha qidirish"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            android:textColor="@color/pqc_text"
+            android:textColorHint="@color/pqc_text_secondary"
+            android:textSize="16sp"
+            android:inputType="textNoSuggestions"
+            android:imeOptions="actionDone|flagNoPersonalizedLearning"
+            android:singleLine="true"
+            android:saveEnabled="false"
+            android:importantForAutofill="no" />
+
+        <RadioGroup
+            android:id="@+id/homeFilters"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal"
+            android:checkedButton="@id/homeAllFilter">
+            <RadioButton
+                android:id="@+id/homeAllFilter"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:minHeight="48dp"
+                android:text="Barchasi"
+                android:textSize="13sp"
+                android:textColor="@color/pqc_text"
+                android:buttonTint="@color/pqc_text_secondary" />
+            <RadioButton
+                android:id="@+id/homeContactFilter"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:minHeight="48dp"
+                android:text="Kontakt"
+                android:textSize="13sp"
+                android:textColor="@color/pqc_text"
+                android:buttonTint="@color/pqc_text_secondary" />
+            <RadioButton
+                android:id="@+id/homeLocalFilter"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:minHeight="48dp"
+                android:text="Mahalliy"
+                android:textSize="13sp"
+                android:textColor="@color/pqc_text"
+                android:buttonTint="@color/pqc_text_secondary" />
+        </RadioGroup>
+
+        <TextView
+            android:id="@+id/homeNotice"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingBottom="8dp"
+            android:textSize="14sp"
+            android:textColor="#FBBF24"
+            android:saveEnabled="false"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/emptyConversationsText"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
+            android:layout_height="wrap_content"
+            android:padding="24dp"
             android:gravity="center"
-            android:text="Hozircha mahalliy suhbatlar yo‘q"
+            android:text="Yuklanmoqda…"
             android:textColor="@color/pqc_text_secondary"
-            android:textSize="16sp" />
+            android:textSize="16sp"
+            android:saveEnabled="false" />
 
-    </FrameLayout>
+        <LinearLayout
+            android:id="@+id/conversationsContainer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:saveEnabled="false" />
 
-    <Button
-        android:id="@+id/newChatButton"
-        android:layout_marginTop="8dp"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Yangi mahalliy suhbat"
-        android:textAllCaps="false" />
-
-</LinearLayout>
+    </LinearLayout>
+</ScrollView>

@@ -31,6 +31,7 @@ class LanChatActivity : Activity() {
     private var session: Job? = null
     private var pending: IdentityVault.Pin? = null
     private var loading: Job? = null
+    private var homeOpening = false
     private lateinit var root: LinearLayout
 
     private fun dp(n: Int) = (resources.displayMetrics.density * n).toInt()
@@ -42,7 +43,10 @@ class LanChatActivity : Activity() {
         intent.removeExtra("ticket")
         val service = intent.getStringExtra("mailService")
         intent.removeExtra("mailService")
-        if (saved != null || ticket == null) contacts() else {
+        val homePeer = intent.getStringExtra("homePeer")
+        if (saved == null && ticket == null && homePeer != null) {
+            openFromHome(homePeer)
+        } else if (saved != null || ticket == null) contacts() else {
             page("Kontakt tekshirilmoqda…")
             loading = scope.launch {
                 try {
@@ -79,6 +83,43 @@ class LanChatActivity : Activity() {
                     page("Ulanish yakunlanmadi. Kontakt holatini tekshiring.")
                     button("Kontaktlar") { contacts() }
                 }
+            }
+        }
+    }
+
+    // Home carries only a pinned locator. It is never itself proof of trust.
+    private fun openFromHome(peer: String) {
+        val expectedLocal = intent.getStringExtra("homeLocal")
+        val expectedIdentity = intent.getStringExtra("homeIdentity")
+        val expectedRevision = intent.getLongExtra("homeRevision", -1)
+        intent.removeExtra("homePeer")
+        intent.removeExtra("homeLocal")
+        intent.removeExtra("homeIdentity")
+        intent.removeExtra("homeRevision")
+        homeOpening = true
+        page("Kontakt tekshirilmoqda…")
+        loading = scope.launch {
+            try {
+                val (pin, hasMail) = withContext(Dispatchers.IO) {
+                    val app = applicationContext
+                    val current = AndroidIdentityVault.open(app)
+                        .snapshot(java.util.UUID.fromString(peer))
+                    check(current.local == expectedLocal &&
+                        current.peer == expectedIdentity && current.revision == expectedRevision)
+                    current to (MailStore(app, current).service() != null)
+                }
+                // MailActivity and history paths still enforce the vault binding.
+                homeOpening = false
+                if (isFinishing || isDestroyed) return@launch
+                if (hasMail) openMail(pin) else history(pin)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                homeOpening = false
+                if (isFinishing || isDestroyed) return@launch
+                Toast.makeText(this@LanChatActivity,
+                    "Kontakt ochilmadi. Ishonch holatini tekshiring.", Toast.LENGTH_LONG).show()
+                contacts()
             }
         }
     }
@@ -386,6 +427,11 @@ class LanChatActivity : Activity() {
     }
 
     override fun onStop() {
+        if (homeOpening) {
+            homeOpening = false
+            loading?.cancel()
+            finish()
+        }
         if (session != null) disconnect()
         super.onStop()
     }

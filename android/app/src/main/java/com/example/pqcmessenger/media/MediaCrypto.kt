@@ -36,7 +36,15 @@ internal class MediaContext(sender: ByteArray, recipient: ByteArray, id: ByteArr
 
     companion object {
         /** C3 must durably reserve this random ID before any encryption. */
-        fun newTransferId(): ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        fun newTransferId(): ByteArray {
+            val rng = SecureRandom()
+            val id = ByteArray(32)
+            repeat(4) {
+                rng.nextBytes(id)
+                if (id.any { it.toInt() != 0 }) return id
+            }
+            error("Missing random ID")
+        }
     }
 }
 

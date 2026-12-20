@@ -1,6 +1,7 @@
 package com.example.pqcmessenger.crypto
 
 import android.content.Context
+import com.example.pqcmessenger.media.MediaDownload
 import com.example.pqcmessenger.media.MediaUpload
 import com.example.pqcmessenger.media.MediaDirection
 import com.example.pqcmessenger.media.MediaHttps
@@ -188,16 +189,7 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
             if (transfers.isDelivered(t)) return@withContext MediaUpload.Outcome.DELIVERED
             val (snapshot,size) = transfers.verifiedUpload(t)
             val server = checkNotNull(service())
-            val (reader,writer) = current { db ->
-                val mine = own(db)
-                try {
-                    val other = peer(db)
-                    try {
-                        check(mine.size == 96 && other.size == 64)
-                        mine.copyOfRange(0,32) to other.copyOfRange(0,32)
-                    } finally { other.fill(0) }
-                } finally { mine.fill(0) }
-            }
+            val (reader,writer) = mediaCredentials()
             try {
                 fun allowed() = ticket.matches(mediaGrant(true)) && service() == server &&
                     transfers.readyForUpload(t)
@@ -207,6 +199,49 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
             } finally { reader.fill(0); writer.fill(0) }
         }
     }
+
+    private fun mediaCredentials() = current { db ->
+        val mine = own(db)
+        try {
+            val other = peer(db)
+            try {
+                check(mine.size == 96 && other.size == 64)
+                mine.copyOfRange(0,32) to other.copyOfRange(0,32)
+            } finally { other.fill(0) }
+        } finally { mine.fill(0) }
+    }
+
+    private suspend fun <T> incomingMedia(action: suspend (
+        MediaGrants.Grant, MediaDownload.Sink, () -> Long, () -> Boolean,
+        suspend (MediaWire.Plan,Long) -> MediaWire.Result
+    ) -> T): T = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val grant = checkNotNull(mediaGrant(false))
+        val server = checkNotNull(service())
+        val (reader,writer) = mediaCredentials()
+        try {
+            fun now() = System.currentTimeMillis()/1000
+            fun allowed(): Boolean {
+                val fresh = mediaGrant(false) ?: return false
+                return fresh.until == grant.until && fresh.id.contentEquals(grant.id) && service() == server
+            }
+            action(grant,media().downloadSink(::now),::now,::allowed) { plan,limit ->
+                MediaHttps.exchange(plan,server,reader,writer,limit,::allowed)
+            }
+        } finally { reader.fill(0); writer.fill(0) }
+    }
+
+    suspend fun mediaInbox(): List<MediaDownload.Invitation> = incomingMedia { grant,sink,now,allowed,ask ->
+        val inbox = ask(MediaWire.Plan.list(),grant.until) as MediaWire.Inbox
+        val items = inbox.items.map { MediaDownload.Invitation.inspect(it,grant,now(),sink::inspect) }
+        check(allowed() && items.all { now() < it.deadline })
+        items
+    }
+
+    /** Called only for the exact invitation selected by the user. No implicit default. */
+    suspend fun decideMedia(invite: MediaDownload.Invitation, decision: MediaDownload.Decision) =
+        incomingMedia { grant,sink,now,allowed,ask ->
+            MediaDownload.decide(invite,decision,grant,sink,now,allowed,ask)
+        }
 
     fun offer(service: String): ByteArray = current { db ->
         require(MailDisk.permanent(service))

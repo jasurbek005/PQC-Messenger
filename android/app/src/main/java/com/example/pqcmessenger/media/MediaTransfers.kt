@@ -15,10 +15,10 @@ internal class MediaTransfers(
     private val send = MediaScope(pin.contact, pin.revision, pin.local, pin.peer, MediaDirection.OUTGOING)
     private val receive = MediaScope(pin.contact, pin.revision, pin.local, pin.peer, MediaDirection.INCOMING)
 
-    private fun <T : Any> guarded(action: (MediaJournal) -> T): T {
-        var result: T? = null
-        vault.withCurrent(pin) { result = action(storage()) }
-        return checkNotNull(result)
+    private fun <T> guarded(action: (MediaJournal) -> T): T {
+        var result: Result<T>? = null
+        vault.withCurrent(pin) { result = Result.success(action(storage())) }
+        return checkNotNull(result).getOrThrow()
     }
 
     private fun <T> keyed(outgoing: Boolean, action: (ByteArray) -> T): T {
@@ -62,6 +62,34 @@ internal class MediaTransfers(
         return guarded {
             check(it.stage(send, t) == MediaStage.READY)
             it.snapshot(send, t)
+        }
+    }
+
+    /** Scope and manifest must still match on restart, including a lost COMPLETE response. */
+    internal fun downloadSink(now: () -> Long): MediaDownload.Sink = object : MediaDownload.Sink {
+        override fun inspect(item: MediaWire.Offer): MediaManifest {
+            vault.requireCurrent(pin)
+            val metadata = keyed(false) { MediaSupport.inspect(item,remote,local,it,now()) }
+            vault.requireCurrent(pin)
+            return metadata
+        }
+        private fun stage(item: MediaWire.Offer): MediaStage? = guarded {
+            it.incomingStage(receive,item.id,item.manifest)
+        }
+        override fun start(item: MediaWire.Offer): Int = when (stage(item)) {
+            null, MediaStage.RECEIVING -> accept(item.id,item.manifest)
+            MediaStage.READY, MediaStage.PROOF_READY -> MediaLimits.count(item.size)
+            else -> error("Cannot resume this transfer")
+        }
+        override fun append(id: ByteArray, index: Int, bytes: ByteArray) =
+            this@MediaTransfers.append(id,index,bytes)
+        override fun complete(id: ByteArray) = this@MediaTransfers.complete(id)
+        override fun canReject(item: MediaWire.Offer) = when (stage(item)) {
+            null, MediaStage.RECEIVING -> true
+            else -> false
+        }
+        override fun rejected(item: MediaWire.Offer) {
+            if (stage(item) == MediaStage.RECEIVING) discard(item.id,MediaDirection.INCOMING)
         }
     }
 

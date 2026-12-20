@@ -71,6 +71,14 @@ internal class MediaJournal private constructor(private val db: SQLiteDatabase) 
         }
     }
 
+    @Synchronized fun incomingStage(scope: MediaScope, transferId: ByteArray,
+                                    manifest: ByteArray): MediaStage? = tx {
+        require(scope.direction == MediaDirection.INCOMING)
+        val old = row(scope,MediaStoragePolicy.id(transferId)) ?: return@tx null
+        check(old.manifest?.contentEquals(manifest) == true)
+        old.stage
+    }
+
     /** Caller MUST authenticate manifest under the correct route before admission. */
     @Synchronized fun beginIncoming(scope: MediaScope, transferId: ByteArray, size: Int, manifest: ByteArray): Entry {
         require(scope.direction == MediaDirection.INCOMING)

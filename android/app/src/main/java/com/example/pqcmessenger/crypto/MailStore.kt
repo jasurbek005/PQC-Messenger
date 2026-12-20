@@ -144,6 +144,12 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
         } finally { mine.fill(0) }
     }
 
+    fun mediaPermissions(): MediaGrants.Permissions = current { db ->
+        val saved = MailDisk.read(db,"$thread/media-grants-v1")
+        try { MediaGrants(System.currentTimeMillis()/1000,saved).permissions() }
+        finally { saved?.fill(0) }
+    }
+
     fun mediaOptIn(value: Boolean) = grants { g,db ->
         g.optIn(value)
         if (!value) db.execSQL("DELETE FROM secrets WHERE k=?",arrayOf("$thread/recovery-v1"))

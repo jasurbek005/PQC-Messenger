@@ -68,6 +68,13 @@ internal class MediaGrants(private val now: Long, saved: ByteArray?) {
         }
     }
 
+    /** No identifiers, keys or authentication tags cross the UI boundary. */
+    data class Permissions(val enabled: Boolean, val sendingUntil: Long?,
+                           val receivingUntil: Long?, val pendingUntil: Long?)
+
+    fun permissions() = Permissions(enabled, grant(true)?.until, grant(false)?.until,
+        sent?.takeIf { it.answer == null }?.expiry)
+
     fun optIn(value: Boolean) {
         if (!value) {
             retire(sent)

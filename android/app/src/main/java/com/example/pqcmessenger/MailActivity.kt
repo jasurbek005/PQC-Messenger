@@ -3,6 +3,7 @@ package com.example.pqcmessenger
 import android.app.Activity
 import android.content.Intent
 import com.example.pqcmessenger.ui.AttachmentPanel
+import com.example.pqcmessenger.ui.MediaPermissionPanel
 import android.graphics.Color
 import android.graphics.Rect
 import android.os.Bundle
@@ -35,6 +36,7 @@ class MailActivity : Activity() {
     private lateinit var input: EditText
     private lateinit var send: Button
     private lateinit var attachments: AttachmentPanel
+    private lateinit var mediaPermissions: MediaPermissionPanel
     private lateinit var background: CheckBox
     private lateinit var read: CheckBox
     private var active: MailStore? = null
@@ -125,6 +127,7 @@ class MailActivity : Activity() {
             isEnabled = false
         }
         settings.addView(read)
+        mediaPermissions = MediaPermissionPanel(this,scope,settings)
         scroll.setOnScrollChangeListener { _, _, _, _, _ -> scheduleView() }
         scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> scheduleView() }
         settings.addView(line(12f).apply { text = "Fon rejimida xabarlar kechikishi mumkin. Serverda 7 kungacha saqlanadi." })
@@ -281,6 +284,7 @@ class MailActivity : Activity() {
                     }
                     show(store)
                     attachments.bind(store.pin)
+                    mediaPermissions.bind(store)
                     send.isEnabled = !submitting
                     send.setOnClickListener {
                         if (submitting) return@setOnClickListener
@@ -318,6 +322,7 @@ class MailActivity : Activity() {
             } finally {
                 if (generation == epoch) {
                     send.isEnabled = false
+                    mediaPermissions.unbind()
                     attachments.unbind()
                     if (!currentCoroutineContext().isActive) {
                         ends.clear()
@@ -345,6 +350,7 @@ class MailActivity : Activity() {
     }
 
     override fun onStop() {
+        mediaPermissions.unbind()
         attachments.unbind()
         epoch++
         render++

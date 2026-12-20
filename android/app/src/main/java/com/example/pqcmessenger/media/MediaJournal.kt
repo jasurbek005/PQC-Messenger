@@ -174,6 +174,21 @@ internal class MediaJournal private constructor(private val db: SQLiteDatabase) 
             }
     }
 
+    /** Page only completed incoming transfers within this exact contact revision. */
+    @Synchronized fun received(scope: MediaScope, offset: Int): List<Pair<ByteArray,Int>> = tx {
+        require(scope.direction == MediaDirection.INCOMING && offset in 0 until MediaStoragePolicy.MAX_SCOPE_IDS)
+        db.rawQuery("SELECT id,size FROM transfers WHERE scope=? AND stage='PROOF_READY' " +
+            "ORDER BY rowid DESC LIMIT 13 OFFSET ?", arrayOf(scope.hash,offset.toString())).use { cursor ->
+            val rows = mutableListOf<Pair<ByteArray,Int>>()
+            while (cursor.moveToNext()) {
+                val size = cursor.getInt(1)
+                MediaLimits.count(size)
+                rows.add(MediaStoragePolicy.fingerprint(cursor.getString(0)) to size)
+            }
+            rows
+        }
+    }
+
     @Synchronized fun stage(scope: MediaScope, transferId: ByteArray): MediaStage = tx {
         checkNotNull(row(scope, MediaStoragePolicy.id(transferId))).stage
     }

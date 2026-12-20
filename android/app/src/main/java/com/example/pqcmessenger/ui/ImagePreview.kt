@@ -56,6 +56,18 @@ internal class ImagePreview(val bitmap: Bitmap, val size: Int, val width: Int, v
 
         fun load(resolver: ContentResolver, uri: Uri, signal: CancellationSignal): ImagePreview =
             snapshot(resolver, uri, signal) { bytes, n, type ->
+                decode(bytes,n,type,signal)
+            }
+
+        fun received(bytes: ByteArray, type: String): ImagePreview {
+            check(slot.tryAcquire())
+            try {
+                val actual = ImagePreviewPolicy.format(bytes,bytes.size,type)
+                return decode(bytes,bytes.size,actual,CancellationSignal())
+            } finally { slot.release() }
+        }
+
+        private fun decode(bytes: ByteArray, n: Int, type: String, signal: CancellationSignal): ImagePreview {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(bytes, 0, n, bounds)
                 require(bounds.outMimeType == type)
@@ -72,7 +84,7 @@ internal class ImagePreview(val bitmap: Bitmap, val size: Int, val width: Int, v
                     image.recycle()
                     throw IllegalArgumentException()
                 }
-                ImagePreview(image, n, bounds.outWidth, bounds.outHeight, PreviewBinding(bytes,n,type))
+                return ImagePreview(image, n, bounds.outWidth, bounds.outHeight, PreviewBinding(bytes,n,type))
             }
     }
 }

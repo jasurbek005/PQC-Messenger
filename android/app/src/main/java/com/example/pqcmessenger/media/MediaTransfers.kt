@@ -163,6 +163,25 @@ internal class MediaTransfers(
         guarded { it.delivered(send, t, proof) }
     }
 
+    fun received(offset: Int) = guarded { it.received(receive,offset) }
+
+    /** No network, state transitions or new receipts when reopening a local image. */
+    fun <T> readReceived(transfer: ByteArray, render: (ByteArray,String) -> T): T {
+        val t = id(transfer)
+        val saved = guarded {
+            check(it.stage(receive,t) == MediaStage.PROOF_READY)
+            it.snapshot(receive,t)
+        }
+        return receiver(t,saved.manifest).use { reader ->
+            ReceivedImage.read(reader,saved.chunks) { bytes,type ->
+                vault.requireCurrent(pin)
+                val result = render(bytes,type)
+                guarded { check(it.stage(receive,t) == MediaStage.PROOF_READY) }
+                result
+            }
+        }
+    }
+
     fun isDelivered(transfer: ByteArray): Boolean {
         val t = id(transfer)
         return guarded { it.stage(send, t) == MediaStage.DELIVERED }

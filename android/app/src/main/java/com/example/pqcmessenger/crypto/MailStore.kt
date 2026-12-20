@@ -362,6 +362,11 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
     suspend fun decideMedia(invite: MediaDownload.Invitation, decision: MediaDownload.Decision) =
         incomingMedia { grant,sink,now,allowed,ask ->
             MediaRecovery.exclusive(invite.id) {
+                // Never remove recovery for an already completed, unacknowledged receipt.
+                if (decision == MediaDownload.Decision.REJECT) {
+                    check(allowed() && invite.matches(grant) && now() < invite.deadline)
+                    check(sink.canReject(invite.snapshot()))
+                }
                 val record = recovery { queue,g,time ->
                     val fresh = checkNotNull(g.grant(false))
                     check(invite.matches(fresh))

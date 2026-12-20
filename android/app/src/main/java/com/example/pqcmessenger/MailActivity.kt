@@ -4,7 +4,9 @@ import android.app.Activity
 import android.content.Intent
 import com.example.pqcmessenger.ui.AttachmentPanel
 import com.example.pqcmessenger.ui.MediaPermissionPanel
-import com.example.pqcmessenger.ui.MediaInboxPanel
+import com.example.pqcmessenger.ui.ChatFileViewer
+import com.example.pqcmessenger.ui.ChatMediaView
+import com.example.pqcmessenger.media.ChatAttachment
 import android.graphics.Color
 import android.graphics.Rect
 import android.os.Bundle
@@ -12,7 +14,6 @@ import android.text.InputFilter
 import android.text.InputType
 import android.view.WindowManager
 import android.view.Gravity
-import android.view.View
 import com.example.pqcmessenger.ui.ChatDesign
 import com.example.pqcmessenger.ui.PqcDesign
 import com.example.pqcmessenger.ui.MailDisplayRow
@@ -22,9 +23,6 @@ import com.example.pqcmessenger.crypto.*
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.withLock
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
 
 /** Foreground synchronization. No message bodies in Intent or saved state. */
 class MailActivity : Activity() {
@@ -37,15 +35,45 @@ class MailActivity : Activity() {
     private lateinit var input: EditText
     private lateinit var send: Button
     private lateinit var attachments: AttachmentPanel
-    private lateinit var mediaInbox: MediaInboxPanel
+    private lateinit var fileViewer: ChatFileViewer
     private lateinit var mediaPermissions: MediaPermissionPanel
-    private lateinit var background: CheckBox
-    private lateinit var read: CheckBox
+    private var receiptsReady = false
     private var active: MailStore? = null
     private var syncNow: MailSync? = null
     private val ends = mutableMapOf<String,TextView>()
     private val captured = mutableSetOf<String>()
     private var rendered = emptyList<MailDisplayRow>()
+    private val inlineMedia = ChatMediaView(this,scope)
+    private var displayedFiles = emptyList<ChatAttachment>()
+    private var displayedSeq = emptyList<Long>()
+    private var fileOffset = 0
+    private var drawnOffset = -1
+    private var hasEarlier = false
+    private fun changePage(offset: Int) {
+        fileOffset = offset.coerceAtLeast(0)
+        refreshTranscript()
+    }
+
+    private var mediaWatch: Job? = null
+
+    private fun refreshTranscript() {
+        val store = active ?: return
+        scope.launch {
+            try { show(store) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { if (active === store) status.text = "Suhbatni yangilab bo‘lmadi" }
+        }
+    }
+
+    private fun clearInline() {
+        mediaWatch?.cancel()
+        mediaWatch = null
+        fileOffset = 0
+        drawnOffset = -1
+        inlineMedia.clear()
+        displayedFiles = emptyList()
+        displayedSeq = emptyList()
+    }
     private val contact by lazy { UUID.fromString(intent.getStringExtra("peer")) }
     private var epoch = 0
     private var render = 0
@@ -71,25 +99,6 @@ class MailActivity : Activity() {
         heading = ChatDesign.header(root, "Internet suhbati", "Kontakt tekshirilmoqda…") { finish() }
         status = line(14f).apply { setTextColor(Color.rgb(94,234,212)) }
         root.addView(status)
-        val settings = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            isSaveEnabled = false
-            setBackgroundResource(R.drawable.pqc_surface)
-            setPadding(pad, pad/2, pad, pad/2)
-        }
-        val settingsButton = Button(this).apply {
-            text = "Suhbat sozlamalari"
-            ChatDesign.secondaryButton(this)
-            setOnClickListener {
-                val expanded = settings.visibility != View.VISIBLE
-                settings.visibility = if (expanded) View.VISIBLE else View.GONE
-                text = if (expanded) "Sozlamalarni yopish" else "Suhbat sozlamalari"
-                scheduleView()
-            }
-        }
-        root.addView(settingsButton, LinearLayout.LayoutParams(-1,-2))
-        root.addView(settings, LinearLayout.LayoutParams(-1,-2))
         transcript = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             isSaveEnabled = false
@@ -115,50 +124,67 @@ class MailActivity : Activity() {
         bar.addView(send)
         root.addView(bar)
         ChatDesign.composer(input, send)
-        background = CheckBox(this).apply {
-            text = "Fonda xabar olish va yuborish"
-            setTextColor(Color.WHITE)
-            isEnabled = false
-            isSaveEnabled = false
-        }
-        settings.addView(background)
-        read = CheckBox(this).apply {
-            text = "Ko‘rildi tasdig‘ini yuborish"
-            setTextColor(Color.WHITE)
-            isSaveEnabled = false
-            isEnabled = false
-        }
-        settings.addView(read)
-        mediaPermissions = MediaPermissionPanel(this,scope,settings)
-        mediaInbox = MediaInboxPanel(this,scope,settings)
+        mediaPermissions = MediaPermissionPanel(this,scope)
+        fileViewer = ChatFileViewer(this,scope)
+        attachments.onTransfer = { changePage(0) }
+        mediaPermissions.onTransfer = { changePage(0) }
         scroll.setOnScrollChangeListener { _, _, _, _, _ -> scheduleView() }
         scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> scheduleView() }
-        settings.addView(line(12f).apply { text = "Fon rejimida xabarlar kechikishi mumkin. Serverda 7 kungacha saqlanadi." })
         setContentView(root)
     }
 
     private suspend fun show(store: MailStore) {
         val version = ++render
         val rows = withContext(Dispatchers.IO) { store.history() }
-        if (version != render) return
-        val bottom = !scroll.canScrollVertically(1) || rendered.isEmpty()
+        val seq = rows.map { it.sequence }
+        val offset = fileOffset
+        val page = try {
+            withContext(Dispatchers.IO) { store.media().chatFiles(seq.lastOrNull() ?: 0L,offset) }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) {
+            if (active === store && version == render)
+                Toast.makeText(this@MailActivity,"Chat fayllari ochilmadi",Toast.LENGTH_SHORT).show()
+            emptyList<ChatAttachment>()
+        }
+        val files = page.takeLast(16)
+        val older = page.size > 16
+        val moved = offset != drawnOffset
+        if (version != render || active !== store) return
+        val bottom = !scroll.canScrollVertically(1) || (rendered.isEmpty() && displayedFiles.isEmpty())
         val next = rows.map { row ->
             MailDisplayRow(row.incoming, row.label, row.text, row.seen)
         }
         // Keep the existing views when history is unchanged, avoiding scroll jumps.
-        if (rendered != next || transcript.childCount == 0) {
+        if (moved || older != hasEarlier || rendered != next || displayedFiles != files || displayedSeq != seq || transcript.childCount == 0) {
             ends.clear()
             transcript.removeAllViews()
-            if (next.isEmpty()) ChatDesign.empty(transcript, "Hozircha xabar yo‘q")
-            for (row in next) {
+            if (next.isEmpty() && files.isEmpty()) ChatDesign.empty(transcript, "Hozircha xabar yo‘q")
+            drawnOffset = offset
+            hasEarlier = older
+            fun pageButton(title: String, target: Int) {
+                transcript.addView(Button(this@MailActivity).apply {
+                    ChatDesign.secondaryButton(this)
+                    text = title
+                    isAllCaps = false
+                    setOnClickListener { changePage(target) }
+                }, -1,-2)
+            }
+            if (older) pageButton("Avvalgi media xabarlari",offset+16)
+            if (offset > 0) pageButton("Oxirgi xabarlarga qaytish",0)
+            displayedFiles = files
+            displayedSeq = seq
+            inlineMedia.draw(store,transcript,files,seq,{ index ->
+                val row = next[index]
                 val body = ChatDesign.bubble(transcript, row.text, row.outgoing, row.label, row.seen)
                 row.receiptId?.let { ends[it] = body }
-            }
+            },fileViewer::openChat,scroll)
+            if (offset > 0) pageButton("Keyingi media xabarlari",offset-16)
             rendered = next
         }
         scroll.post {
             if (version == render) {
-                if (bottom) scroll.fullScroll(ScrollView.FOCUS_DOWN)
+                if (moved && offset > 0) scroll.scrollTo(0,0)
+                else if (bottom || moved) scroll.fullScroll(ScrollView.FOCUS_DOWN)
                 scheduleView()
             }
         }
@@ -167,12 +193,12 @@ class MailActivity : Activity() {
     private val observe = Runnable { captureVisible() }
     private fun scheduleView() {
         transcript.removeCallbacks(observe)
-        if (read.isChecked && active != null) transcript.postDelayed(observe, 450L)
+        if (receiptsReady && active != null) transcript.postDelayed(observe, 450L)
     }
 
     private fun captureVisible() {
         val store = active ?: return
-        if (!read.isEnabled || !read.isChecked || !hasWindowFocus() || !transcript.isShown ||
+        if (!receiptsReady || !hasWindowFocus() || !transcript.isShown ||
             !lifecycleVisible || isFinishing) return
         if (transcript.isLayoutRequested || scroll.isLayoutRequested) return
         val ids = ends.filter { (id, body) ->
@@ -213,6 +239,7 @@ class MailActivity : Activity() {
     }
 
     override fun onPause() {
+        inlineMedia.stopPlayback()
         lifecycleVisible = false
         transcript.removeCallbacks(observe)
         super.onPause()
@@ -220,7 +247,7 @@ class MailActivity : Activity() {
 
     override fun onWindowFocusChanged(focused: Boolean) {
         super.onWindowFocusChanged(focused)
-        if (focused && ::read.isInitialized) scheduleView()
+        if (focused && ::transcript.isInitialized) scheduleView()
     }
 
     override fun onStart() {
@@ -239,56 +266,40 @@ class MailActivity : Activity() {
                 }
                 val alias = withContext(Dispatchers.IO) { AddressBook(applicationContext).name(store.pin) }
                 heading.identity(alias.ifEmpty { "Internet suhbati" }, "Kontakt · " + DeviceId.short(store.pin.peer))
-                background.isChecked = MailJobs.enabled(applicationContext,store.pin)
-                background.isEnabled = true
-                background.setOnClickListener {
-                    val enable = background.isChecked
-                    val saved = runCatching {
-                        MailJobs.configure(applicationContext,store.pin,enable)
-                    }.getOrDefault(false)
-                    if (!saved) {
-                        background.isChecked = !enable
-                        Toast.makeText(this@MailActivity,
-                            "Fon sozlamasi saqlanmadi. Eng ko‘pi 12 ta kontakt.",Toast.LENGTH_LONG).show()
-                    } else if (enable && Build.VERSION.SDK_INT >= 33 &&
-                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),131)
-                    }
-                }
                 MailJobs.lock(contact).withLock {
                     val sync = MailSync(store)
                     active = store
                     syncNow = sync
-                    read.isChecked = withContext(Dispatchers.IO) { store.shareRead() }
-                    read.isEnabled = true
-                    read.setOnClickListener {
-                        val enabled = read.isChecked
-                        read.isEnabled = false
-                        scope.launch {
-                            try {
-                                withContext(Dispatchers.IO) { store.shareRead(enabled) }
-                                if (generation == epoch) {
-                                    captured.clear()
-                                    show(store)
-                                }
-                            } catch (e: CancellationException) { throw e }
-                            catch (_: Exception) {
-                                if (generation == epoch) {
-                                    read.isChecked = !enabled
-                                    status.text = "Sozlamani saqlab bo‘lmadi"
-                                }
-                            } finally {
-                                if (generation == epoch) {
-                                    read.isEnabled = true
-                                    scheduleView()
-                                }
+                    val automatic = withContext(Dispatchers.IO) {
+                        val app = applicationContext
+                        ChatDefaults.enable(
+                            background = { MailJobs.enabled(app,store.pin) || MailJobs.configure(app,store.pin,true) },
+                            receipts = {
+                                if (!store.shareRead()) store.shareRead(true)
+                                store.shareRead()
                             }
-                        }
+                        )
+                    }
+                    if (generation != epoch) return@withLock
+                    receiptsReady = automatic.receipts
+                    if (!automatic.background || !automatic.receipts) {
+                        val message = listOfNotNull(
+                            if (!automatic.background) "Fon rejimi yoqilmadi (12 tagacha kontakt)." else null,
+                            if (!automatic.receipts) "Ko‘rildi tasdig‘i yoqilmadi." else null
+                        ).joinToString(" ")
+                        Toast.makeText(this@MailActivity,message,Toast.LENGTH_LONG).show()
                     }
                     show(store)
                     attachments.bind(store.pin)
                     mediaPermissions.bind(store)
-                    mediaInbox.bind(store)
+                    fileViewer.bind(store)
+                    mediaWatch = scope.launch {
+                        while (isActive && generation == epoch) {
+                            delay(30_000L)
+                            if (lifecycleVisible)
+                                refreshTranscript()
+                        }
+                    }
                     send.isEnabled = !submitting
                     send.setOnClickListener {
                         if (submitting) return@setOnClickListener
@@ -325,9 +336,12 @@ class MailActivity : Activity() {
                 status.text = "Sinxronlash to‘xtadi • Kontakt yoki xabarni tekshirib bo‘lmadi"
             } finally {
                 if (generation == epoch) {
+                    receiptsReady = false
+                    transcript.removeCallbacks(observe)
                     send.isEnabled = false
                     mediaPermissions.unbind()
-                    mediaInbox.unbind()
+                    fileViewer.unbind()
+                    clearInline()
                     attachments.unbind()
                     if (!currentCoroutineContext().isActive) {
                         ends.clear()
@@ -341,13 +355,6 @@ class MailActivity : Activity() {
         }
     }
 
-    override fun onRequestPermissionsResult(code: Int, names: Array<out String>, results: IntArray) {
-        super.onRequestPermissionsResult(code,names,results)
-        if (code == 131 && results.firstOrNull() != PackageManager.PERMISSION_GRANTED) {
-            Toast.makeText(this,"Fon rejimi saqlanadi. Bildirishnoma ko‘rsatilmaydi.",Toast.LENGTH_LONG).show()
-        }
-    }
-
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (!attachments.result(requestCode, resultCode, data)) {
             super.onActivityResult(requestCode, resultCode, data)
@@ -356,7 +363,8 @@ class MailActivity : Activity() {
 
     override fun onStop() {
         mediaPermissions.unbind()
-        mediaInbox.unbind()
+        fileViewer.unbind()
+        clearInline()
         attachments.unbind()
         epoch++
         render++
@@ -366,12 +374,9 @@ class MailActivity : Activity() {
         captured.clear()
         rendered = emptyList()
         transcript.removeCallbacks(observe)
-        read.isEnabled = false
-        read.setOnClickListener(null)
+        receiptsReady = false
         worker?.cancel()
         MailJobs.leave(contact)
-        background.isEnabled = false
-        background.setOnClickListener(null)
         send.isEnabled = false
         send.setOnClickListener(null)
         transcript.removeAllViews()

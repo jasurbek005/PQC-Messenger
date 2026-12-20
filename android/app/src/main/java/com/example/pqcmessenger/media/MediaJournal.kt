@@ -175,6 +175,39 @@ internal class MediaJournal private constructor(private val db: SQLiteDatabase) 
     }
 
     /** Page only completed incoming transfers within this exact contact revision. */
+    @Synchronized fun recordOutcome(scope: MediaScope, transfer: ByteArray, value: String) = tx {
+        val key = MediaStoragePolicy.id(transfer)
+        check(scope.direction == MediaDirection.OUTGOING)
+        check(checkNotNull(row(scope,key)).stage in setOf(MediaStage.READY,MediaStage.DELIVERED))
+        db.execSQL("INSERT OR IGNORE INTO chat_media(id) VALUES(?)",arrayOf(key))
+        db.execSQL("UPDATE chat_media SET outcome=? WHERE id=?",arrayOf(value,key))
+    }
+
+    /** Anchor ciphertext references only, scoped to this contact and identity revision. */
+    @Synchronized fun timeline(inbox: MediaScope, sent: MediaScope, last: Long, offset: Int): List<ChatAttachment> = tx {
+        require(offset in 0..(2 * MediaStoragePolicy.MAX_SCOPE_IDS))
+        require(inbox.direction == MediaDirection.INCOMING && sent.direction == MediaDirection.OUTGOING)
+        val result = mutableListOf<ChatAttachment>()
+        val fresh = mutableListOf<String>()
+        db.rawQuery("""SELECT t.id,t.scope,t.stage,t.size,c.anchor,c.outcome
+            FROM transfers t LEFT JOIN chat_media c ON t.id=c.id
+            WHERE (t.scope=? AND t.stage='PROOF_READY')
+               OR (t.scope=? AND t.stage IN ('READY','DELIVERED'))
+            ORDER BY t.rowid DESC LIMIT 17 OFFSET ?""", arrayOf(inbox.hash,sent.hash,offset.toString())).use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(0)
+                val anchor = if (cursor.isNull(4)) { fresh.add(id); last } else cursor.getLong(4)
+                result.add(ChatAttachment(id,cursor.getString(1)==sent.hash,anchor,cursor.getInt(3),
+                    cursor.getString(2)=="DELIVERED",cursor.getString(5)))
+            }
+        }
+        for (id in fresh) {
+            db.execSQL("INSERT OR IGNORE INTO chat_media(id) VALUES(?)",arrayOf(id))
+            db.execSQL("UPDATE chat_media SET anchor=? WHERE id=? AND anchor IS NULL",arrayOf(last,id))
+        }
+        result.asReversed()
+    }
+
     @Synchronized fun received(scope: MediaScope, offset: Int): List<Pair<ByteArray,Int>> = tx {
         require(scope.direction == MediaDirection.INCOMING && offset in 0 until MediaStoragePolicy.MAX_SCOPE_IDS)
         db.rawQuery("SELECT id,size FROM transfers WHERE scope=? AND stage='PROOF_READY' " +
@@ -221,6 +254,7 @@ internal class MediaJournal private constructor(private val db: SQLiteDatabase) 
 
     private fun tombstone(column: String, value: String) {
         check(column == "id" || column == "contact" || column == "stage")
+        db.execSQL("DELETE FROM chat_media WHERE id IN (SELECT id FROM transfers WHERE $column=?)", arrayOf(value))
         db.execSQL("DELETE FROM chunks WHERE id IN (SELECT id FROM transfers WHERE $column=?)", arrayOf(value))
         db.execSQL("UPDATE transfers SET stage='TOMBSTONE',size=0,next=0,reserved=0,manifest=NULL,proof=NULL WHERE $column=?",
             arrayOf(value))
@@ -255,6 +289,9 @@ internal class MediaJournal private constructor(private val db: SQLiteDatabase) 
                     db.rawQuery("SELECT v FROM marker", null).use {
                         check(it.moveToFirst()); verifyMarker(it.getBlob(0)); check(!it.moveToNext())
                     }
+                    db.execSQL("""CREATE TABLE IF NOT EXISTS chat_media(
+                        id TEXT PRIMARY KEY NOT NULL REFERENCES transfers(id) ON DELETE CASCADE,
+                        anchor INTEGER, outcome TEXT)""")
                     journal.tombstone("stage", MediaStage.ENCODING.name)
                 }
                 return journal

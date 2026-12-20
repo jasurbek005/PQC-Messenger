@@ -13,6 +13,7 @@ internal class ImagePreview(val bitmap: Bitmap, val size: Int, val width: Int, v
         private val slot = Semaphore(1)
 
         private fun <T> snapshot(resolver: ContentResolver, uri: Uri, signal: CancellationSignal,
+                                 document: Boolean = false,
                                  consume: (ByteArray, Int, String) -> T): T {
             check(slot.tryAcquire())
             try {
@@ -33,7 +34,7 @@ internal class ImagePreview(val bitmap: Bitmap, val size: Int, val width: Int, v
                             }
                         }
                     }
-                    val type = ImagePreviewPolicy.format(bytes, n, mime)
+                    val type = if (document) "application/octet-stream" else ImagePreviewPolicy.format(bytes, n, mime)
                     signal.throwIfCanceled()
                     return consume(bytes, n, type)
                 } finally {
@@ -43,6 +44,21 @@ internal class ImagePreview(val bitmap: Bitmap, val size: Int, val width: Int, v
                 slot.release()
             }
         }
+
+        fun document(resolver: ContentResolver, uri: Uri, signal: CancellationSignal, name: String) =
+            snapshot(resolver, uri, signal, true) { bytes, n, _ ->
+                FileBinding(bytes, n, name)
+            }
+
+        fun prepareDocument(resolver: ContentResolver, uri: Uri, signal: CancellationSignal,
+                            binding: FileBinding, store: com.example.pqcmessenger.crypto.MailStore): ByteArray =
+            snapshot(resolver, uri, signal, true) { bytes, n, type ->
+                check(binding.matches(bytes,n))
+                signal.throwIfCanceled()
+                java.io.ByteArrayInputStream(bytes,0,n).use {
+                    store.prepareMediaUpload(it,type,binding.name)
+                }
+            }
 
         fun prepare(resolver: ContentResolver, uri: Uri, signal: CancellationSignal,
                     binding: PreviewBinding, store: com.example.pqcmessenger.crypto.MailStore): ByteArray =
@@ -59,19 +75,21 @@ internal class ImagePreview(val bitmap: Bitmap, val size: Int, val width: Int, v
                 decode(bytes,n,type,signal)
             }
 
-        fun received(bytes: ByteArray, type: String): ImagePreview {
-            check(slot.tryAcquire())
+        fun received(bytes: ByteArray, type: String?, large: Boolean = false): ImagePreview {
+            check(slot.tryAcquire(2, java.util.concurrent.TimeUnit.SECONDS))
             try {
                 val actual = ImagePreviewPolicy.format(bytes,bytes.size,type)
-                return decode(bytes,bytes.size,actual,CancellationSignal())
+                return decode(bytes,bytes.size,actual,CancellationSignal(),large)
             } finally { slot.release() }
         }
 
-        private fun decode(bytes: ByteArray, n: Int, type: String, signal: CancellationSignal): ImagePreview {
+        private fun decode(bytes: ByteArray, n: Int, type: String, signal: CancellationSignal, large: Boolean = false): ImagePreview {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(bytes, 0, n, bounds)
                 require(bounds.outMimeType == type)
-                val sample = ImagePreviewPolicy.sample(bounds.outWidth, bounds.outHeight)
+                var sample = ImagePreviewPolicy.sample(bounds.outWidth, bounds.outHeight)
+                val edge = if (large) 1536 else ImagePreviewPolicy.EDGE
+                if (large) sample = (sample / 4).coerceAtLeast(1)
                 signal.throwIfCanceled()
                 val options = BitmapFactory.Options().apply {
                     inSampleSize = sample
@@ -79,8 +97,8 @@ internal class ImagePreview(val bitmap: Bitmap, val size: Int, val width: Int, v
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                 }
                 val image = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, n, options))
-                if (signal.isCanceled || image.width !in 1..ImagePreviewPolicy.EDGE ||
-                    image.height !in 1..ImagePreviewPolicy.EDGE || image.allocationByteCount > 1048576) {
+                if (signal.isCanceled || image.width !in 1..edge ||
+                    image.height !in 1..edge || image.allocationByteCount > (if (large) 10485760 else 1048576)) {
                     image.recycle()
                     throw IllegalArgumentException()
                 }

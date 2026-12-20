@@ -163,17 +163,46 @@ internal class MediaTransfers(
         guarded { it.delivered(send, t, proof) }
     }
 
+    fun chatFiles(last: Long, offset: Int) = guarded { it.timeline(receive,send,last,offset) }
+    fun markUpload(t: ByteArray, outcome: String) = guarded { it.recordOutcome(send,t,outcome) }
+
+    fun <T> readChatFile(item: ChatAttachment, render: (ByteArray,MediaManifest) -> T): T {
+        val t = MediaStoragePolicy.fingerprint(item.key)
+        if (!item.outgoing) return readFile(t,render)
+        val stages = setOf(MediaStage.READY,MediaStage.DELIVERED)
+        val saved = guarded {
+            check(it.stage(send,t) in stages)
+            it.snapshot(send,t)
+        }
+        return keyed(true) { root ->
+            MediaReceiver(MediaContext(local,remote,t),root,saved.manifest).use { reader ->
+                ReceivedImage.readFile(reader,saved.chunks) { bytes,meta ->
+                    vault.requireCurrent(pin)
+                    val result = render(bytes,meta)
+                    guarded { check(it.stage(send,t) in stages) }
+                    result
+                }
+            }
+        }
+    }
+
     fun received(offset: Int) = guarded { it.received(receive,offset) }
 
     /** No network, state transitions or new receipts when reopening a local image. */
-    fun <T> readReceived(transfer: ByteArray, render: (ByteArray,String) -> T): T {
+    fun <T> readReceived(transfer: ByteArray, render: (ByteArray,String) -> T): T =
+        readFile(transfer) { bytes,meta ->
+            require(ReceivedImage.supported(meta.mime))
+            render(bytes,meta.mime)
+        }
+
+    fun <T> readFile(transfer: ByteArray, render: (ByteArray,MediaManifest) -> T): T {
         val t = id(transfer)
         val saved = guarded {
             check(it.stage(receive,t) == MediaStage.PROOF_READY)
             it.snapshot(receive,t)
         }
         return receiver(t,saved.manifest).use { reader ->
-            ReceivedImage.read(reader,saved.chunks) { bytes,type ->
+            ReceivedImage.readFile(reader,saved.chunks) { bytes,type ->
                 vault.requireCurrent(pin)
                 val result = render(bytes,type)
                 guarded { check(it.stage(receive,t) == MediaStage.PROOF_READY) }

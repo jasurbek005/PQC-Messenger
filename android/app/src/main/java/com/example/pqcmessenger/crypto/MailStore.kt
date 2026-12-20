@@ -213,11 +213,11 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
     private fun forgetRecovery(record: MediaRecovery.Item) = recovery { queue,_,_ -> queue.remove(record) }
 
     /** Caller explicitly starts a send. Merely preparing a file never enqueues it. */
-    suspend fun uploadMedia(id: ByteArray, resume: Boolean): MediaUpload.Outcome {
+    suspend fun uploadMedia(id: ByteArray, resume: Boolean, progress: (Int) -> Unit = {}): MediaUpload.Outcome {
         require(id.size == 32)
         val t = id.copyOf()
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            MediaRecovery.exclusive(t) { uploadOnce(t,resume) }
+            MediaRecovery.exclusive(t) { uploadOnce(t,resume,progress) }
         }
     }
 
@@ -252,7 +252,7 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
     private fun uploadKey(t: ByteArray) = "$thread/upload-v1/" + MediaStoragePolicy.id(t)
 
     /** No vault or SQLite lock spans a suspension. Uses reader and writer only. */
-    private suspend fun uploadOnce(id: ByteArray, resume: Boolean): MediaUpload.Outcome {
+    private suspend fun uploadOnce(id: ByteArray, resume: Boolean, progress: (Int) -> Unit = {}): MediaUpload.Outcome {
         require(id.size == 32)
         val t = id.copyOf()
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -279,8 +279,17 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
                     MediaRecovery.Item(t,grant,null,now).also(queue::add)
                 }
                 val result = MediaUpload.run(ticket,snapshot,size,resume,::allowed,{ System.currentTimeMillis()/1000 },
-                    { plan,limit -> MediaHttps.exchange(plan,server,reader,writer,limit,::allowed) },
+                    { plan,limit ->
+                        val response = MediaHttps.exchange(plan,server,reader,writer,limit,::allowed)
+                        if (response is MediaWire.Status && response.state == 2) {
+                            val done = Integer.bitCount(response.mask)
+                            if (done in 1..snapshot.chunks.size) progress(done * 100 / snapshot.chunks.size)
+                        }
+                        response
+                    },
                     { proof -> transfers.confirm(t,proof) })
+                // Display metadata must never change the outcome of a completed exchange.
+                try { transfers.markUpload(t,result.name) } catch (_: Exception) { }
                 if (result != MediaUpload.Outcome.STORED) forgetRecovery(record)
                 result
             } finally { reader.fill(0); writer.fill(0) }
@@ -535,12 +544,12 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
         trim(db)
         Receipt(proof(db,id,body,1), fresh)
     }
-    class Row(val incoming: String?, val label: String, val text: String, val seen: Boolean)
+    class Row(val incoming: String?, val label: String, val text: String, val seen: Boolean, val sequence: Long = 0L)
     fun history(): List<Row> = current { db ->
         val outgoing = SecretKeySpec(peer(db),32,32,"AES")
         val incoming = SecretKeySpec(own(db),64,32,"AES")
         val rows = mutableListOf<Row>()
-        db.rawQuery("""SELECT m.mid,m.mine,m.pending,m.body,coalesce(s.stage,0)
+        db.rawQuery("""SELECT m.mid,m.mine,m.pending,m.body,coalesce(s.stage,0),m.seq
             FROM messages m LEFT JOIN mail_status s USING(thread,mine,mid)
             WHERE m.thread=? AND m.body IS NOT NULL
             ORDER BY seq DESC LIMIT 100""", arrayOf(thread)).use {
@@ -555,7 +564,7 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
                     else -> "✓ Server qabul qildi"
                 }
                 val plain = unseal(if (mine) outgoing else incoming, aad(mine,it.getString(0)),it.getBlob(3))
-                rows.add(Row(if (mine || stage == 2) null else it.getString(0),prefix,LanChat.receive(plain),mine && stage == 2))
+                rows.add(Row(if (mine || stage == 2) null else it.getString(0),prefix,LanChat.receive(plain),mine && stage == 2,it.getLong(5)))
             }
         }
         rows.reversed()

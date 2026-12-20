@@ -5,8 +5,13 @@ internal object ReceivedImage {
 
     /** Never hand partial or unverified plaintext to a bitmap decoder. */
     fun <T> read(reader: MediaReceiver, chunks: List<ByteArray>, render: (ByteArray,String) -> T): T {
+        require(supported(reader.manifest.mime))
+        return readFile(reader,chunks) { data,meta -> render(data,meta.mime) }
+    }
+
+    fun <T> readFile(reader: MediaReceiver, chunks: List<ByteArray>, render: (ByteArray,MediaManifest) -> T): T {
         val meta = reader.manifest
-        require(supported(meta.mime) && chunks.size == meta.count)
+        require(chunks.size == meta.count)
         val bytes = ByteArray(meta.size)
         try {
             var offset = 0
@@ -19,7 +24,7 @@ internal object ReceivedImage {
             }
             check(offset == bytes.size)
             reader.finish()
-            return render(bytes,meta.mime)
+            return render(bytes,meta)
         } finally { bytes.fill(0) }
     }
 }

@@ -1,19 +1,21 @@
 package com.example.pqcmessenger.ui
 
 import android.app.Activity
+import com.example.pqcmessenger.media.ChatAttachment
 import android.app.Dialog
 import android.view.Window
 import android.view.WindowManager
 import android.widget.*
 import com.example.pqcmessenger.R
 import com.example.pqcmessenger.crypto.MailStore
-import com.example.pqcmessenger.media.MediaDownload
-import com.example.pqcmessenger.media.ReceivedImage
+import android.provider.MediaStore
+import android.os.Build
+import android.content.ContentValues
 import kotlinx.coroutines.*
 
 /** All network actions require a visible, bound foreground chat. */
-internal class MediaInboxPanel(
-    private val host: Activity, private val scope: CoroutineScope, settings: LinearLayout
+internal class ChatFileViewer(
+    private val host: Activity, private val scope: CoroutineScope
 ) {
     private var bound: MailStore? = null
     private var box: Dialog? = null
@@ -26,25 +28,22 @@ internal class MediaInboxPanel(
         minHeight = dp(48)
         setOnClickListener { action() }
     }
-    private val open = button("Kelgan rasmlar") { bound?.let { show(it) } }.apply { isEnabled = false }
-    init { settings.addView(open,LinearLayout.LayoutParams(-1,-2)) }
-
     fun bind(store: MailStore) {
         unbind()
         bound = store
-        open.isEnabled = true
     }
 
     fun unbind() {
         bound = null
-        open.isEnabled = false
         job?.cancel()
         job = null
         box?.dismiss()
         box = null
     }
 
-    private fun show(store: MailStore) {
+    fun openChat(item: ChatAttachment) { bound?.let { show(it,item) } }
+
+    private fun show(store: MailStore, direct: ChatAttachment) {
         if (box != null || host.isFinishing || host.isDestroyed) return
         val dialog = Dialog(host)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -75,9 +74,6 @@ internal class MediaInboxPanel(
             label(title,true)
         }
         fun close() = action("Yopish") { dialog.dismiss() }
-        lateinit var home: () -> Unit
-        fun back() = action("Ortga") { home() }
-
         fun runTask(title: String, failure: String, work: suspend () -> Unit) {
             if (!current() || job?.isActive == true) return
             page(title)
@@ -86,98 +82,82 @@ internal class MediaInboxPanel(
                 try { work() }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) {
-                    if (current()) { page("Amal yakunlanmadi"); label(failure); back() }
+                    if (current()) { page("Amal yakunlanmadi"); label(failure); close() }
                 } catch (_: OutOfMemoryError) {
                     if (current()) { page("Xotira yetarli emas"); close() }
                 }
             }
         }
 
-        fun view(id: ByteArray) {
-            runTask("Rasm tekshirilmoqda…","Rasmni tekshirib yoki ochib bo‘lmadi.") {
-                val preview = withContext(Dispatchers.IO) {
-                    store.media().readReceived(id) { bytes,type -> ImagePreview.received(bytes,type) }
-                }
-                if (current()) {
-                    page("Qabul qilingan rasm")
-                    panel.addView(ImageView(host).apply {
-                        isSaveEnabled = false
-                        contentDescription = "Rasmning kichik nusxasi"
-                        scaleType = ImageView.ScaleType.FIT_CENTER
-                        setImageBitmap(preview.bitmap)
-                    },-1,minOf(dp(300),host.resources.displayMetrics.heightPixels/2))
-                    label("${preview.width} × ${preview.height} · " + AttachmentLabel.size(preview.size.toLong()))
-                    back()
-                    close()
-                }
-            }
-        }
-
-        fun archive(offset: Int) {
-            runTask("Saqlangan rasmlar…","Mahalliy ro‘yxatni ochib bo‘lmadi.") {
-                val rows = withContext(Dispatchers.IO) { store.media().received(offset) }
-                if (current()) {
-                    page("Shu qurilmada")
-                    if (rows.isEmpty()) label("Hali qabul qilingan rasm yo‘q.")
-                    rows.take(12).forEachIndexed { i,(id,size) ->
-                        action("Rasm ${offset+i+1} · " + AttachmentLabel.size(size.toLong())) { view(id) }
-                    }
-                    if (offset > 0) action("Oldingi sahifa") { archive(offset-12) }
-                    if (rows.size > 12) action("Keyingi sahifa") { archive(offset+12) }
-                    back()
-                }
-            }
-        }
-
-        fun decide(item: MediaDownload.Invitation, decision: MediaDownload.Decision) {
-            val accept = decision == MediaDownload.Decision.ACCEPT
-            runTask(if (accept) "Rasm yuklanmoqda…" else "Rad etilmoqda…",
-                "Natija tasdiqlanmadi. Saqlangan rasmlar va takliflar ro‘yxatini tekshiring.") {
-                val result = store.decideMedia(item,decision)
-                if (current()) {
-                    if (result == MediaDownload.Outcome.RECEIPT_ACKNOWLEDGED) {
-                        page("Rasm qabul qilindi")
-                        action("Rasmni ochish") { view(item.id) }
-                    } else page("Taklif rad etildi")
-                    back()
-                    close()
-                }
-            }
-        }
-
-        fun inbox() {
-            runTask("Takliflar tekshirilmoqda…","Qabul qilish ruxsati, internet va media serverini tekshiring.") {
-                val items = store.mediaInbox()
-                if (current()) {
-                    page("Yangi takliflar")
-                    if (items.isEmpty()) label("Yangi taklif yo‘q.")
-                    items.forEachIndexed { i,item ->
-                        val meta = item.metadata
-                        val name = AttachmentLabel.name(meta.filename,true)
-                        val size = AttachmentLabel.size(meta.size.toLong())
-                        action("${i+1}. $name · $size") {
-                            page("Taklifni ko‘rib chiqish")
-                            label(name)
-                            label("${meta.mime} · $size")
-                            if (ReceivedImage.supported(meta.mime)) {
-                                label("Rozilikdan so‘ng yuklash uzilsa, suhbat qayta ochilganda davom etishi mumkin.")
-                                action("Qabul qilish") { decide(item,MediaDownload.Decision.ACCEPT) }
-                            } else label("Faqat JPEG va PNG rasmlarini qabul qilish mumkin.")
-                            action("Rad etish") { decide(item,MediaDownload.Decision.REJECT) }
-                            back()
+        fun save() {
+            if (Build.VERSION.SDK_INT < 29) return
+            runTask("Saqlanmoqda…","Faylni saqlab bo‘lmadi.") {
+                val resolver = host.applicationContext.contentResolver
+                withContext(Dispatchers.IO) {
+                    val owner = currentCoroutineContext()
+                    var pending: android.net.Uri? = null
+                    try {
+                        store.media().readChatFile(direct) { bytes,meta ->
+                            owner.ensureActive()
+                            val values = ContentValues().apply {
+                                put(MediaStore.MediaColumns.DISPLAY_NAME, FileBinding.exportName(meta.filename))
+                                put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                                put(MediaStore.MediaColumns.IS_PENDING, 1)
+                            }
+                            val dest = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values))
+                            pending = dest
+                            checkNotNull(resolver.openOutputStream(dest,"w")).use { it.write(bytes) }
                         }
+                        owner.ensureActive()
+                        val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING,0) }
+                        check(resolver.update(checkNotNull(pending),values,null,null) == 1)
+                        pending = null
+                    } finally {
+                        pending?.let { runCatching { resolver.delete(it,null,null) } }
                     }
-                    back()
+                }
+                if (current()) { page("Fayl Downloads papkasiga saqlandi"); close() }
+            }
+        }
+
+        fun view() {
+            runTask("Fayl tekshirilmoqda…","Faylni tekshirib yoki ochib bo‘lmadi.") {
+                val (preview,meta) = withContext(Dispatchers.IO) {
+                    store.media().readChatFile(direct) { bytes,meta ->
+                        val bitmap = if (ChatFileType.detect(meta.filename,meta.mime) == ChatFileType.PHOTO)
+                            runCatching { ImagePreview.received(bytes,meta.mime.takeIf { it.startsWith("image/") },large=true) }.getOrNull() else null
+                        bitmap to meta
+                    }
+                }
+                if (current()) {
+                    if (preview == null) {
+                        page(ChatFileType.detect(meta.filename,meta.mime).title)
+                        label(AttachmentLabel.name(meta.filename,false))
+                        label(AttachmentLabel.size(meta.size.toLong()))
+                        if (Build.VERSION.SDK_INT >= 29) {
+                            label("Saqlangan nusxa ilovadan tashqarida ham ochiladi.")
+                            action("Downloads papkasiga saqlash") { save() }
+                        }
+                        close()
+                        return@runTask
+                    }
+                        panel.removeAllViews()
+                        panel.setPadding(0,0,0,0)
+                        dialog.window?.setBackgroundDrawableResource(android.R.color.black)
+                        dialog.window?.setLayout(-1,-1)
+                        panel.setBackgroundColor(android.graphics.Color.BLACK)
+                        panel.addView(ImageView(host).apply {
+                            isSaveEnabled = false
+                            contentDescription = "Rasmni yopish"
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                            setImageBitmap(preview.bitmap)
+                            setOnClickListener { dialog.dismiss() }
+                        },-1,(host.resources.displayMetrics.heightPixels - dp(132)).coerceAtLeast(dp(160)))
+                        close()
                 }
             }
         }
 
-        home = {
-            page("Kelgan rasmlar")
-            action("Yangi takliflarni tekshirish") { inbox() }
-            action("Shu qurilmada saqlanganlar") { archive(0) }
-            close()
-        }
         dialog.setContentView(scroll)
         dialog.setOnDismissListener {
             panel.removeAllViews()
@@ -188,8 +168,8 @@ internal class MediaInboxPanel(
             }
         }
         box = dialog
-        home()
         dialog.show()
+        view()
         dialog.window?.setLayout(minOf(dp(420),host.resources.displayMetrics.widthPixels-dp(24)),-2)
     }
 }

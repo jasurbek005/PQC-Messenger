@@ -10,7 +10,7 @@ import kotlinx.coroutines.*
 import java.text.DateFormat
 import java.util.Date
 
-/** Local choice only. No network traffic or attachment access from this panel. */
+/** Only an explicit refresh contacts the media service. */
 internal class MediaPermissionPanel(
     private val host: Activity, private val scope: CoroutineScope, settings: LinearLayout
 ) {
@@ -51,7 +51,7 @@ internal class MediaPermissionPanel(
     private fun current(value: MailStore, token: Int) =
         store === value && token == generation && !host.isFinishing && !host.isDestroyed
 
-    private fun load(value: MailStore, change: Boolean? = null) {
+    private fun load(value: MailStore, change: Boolean? = null, refresh: Boolean = false) {
         if (!open.isEnabled || job?.isActive == true) return
         val token = generation
         open.isEnabled = false
@@ -59,7 +59,7 @@ internal class MediaPermissionPanel(
             try {
                 val state = withContext(Dispatchers.IO) {
                     if (change != null) value.mediaOptIn(change)
-                    value.mediaPermissions()
+                    if (refresh) value.refreshMediaPermissions() else value.mediaPermissions()
                 }
                 if (!current(value,token)) return@launch
                 if (change == null) show(value,token,state)
@@ -70,7 +70,7 @@ internal class MediaPermissionPanel(
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
                 if (current(value,token)) Toast.makeText(host,
-                    "Ruxsat holatini tekshirib bo‘lmadi. Sozlamani qayta oching.",Toast.LENGTH_LONG).show()
+                    if (refresh) "Media serveri yoki aloqa mavjud emas. Ruxsatlarni tekshiring." else "Ruxsat holatini tekshirib bo‘lmadi.",Toast.LENGTH_LONG).show()
             } finally {
                 if (current(value,token)) open.isEnabled = true
             }
@@ -102,7 +102,17 @@ internal class MediaPermissionPanel(
             format.format(Date(it * 1000))
         },16f)
         line(MediaPermissionText.notice(state.enabled),14f,true)
-        line("Sinov versiyasi · Media serveri hali ulanmagan. Bu oynadan fayl yuborilmaydi.",14f,true)
+        if (state.enabled) {
+            line("Ikkala telefonda ruxsatni yangilang. Javob kutilsa, birinchi telefonda yana yangilang.",14f,true)
+            content.addView(button("Ruxsatlarni yangilash").apply {
+                setOnClickListener {
+                    if (current(value,token) && dialog === box) {
+                        box.dismiss()
+                        load(value,refresh = true)
+                    }
+                }
+            })
+        }
         val action = button(if (state.enabled) "Ruxsatni bekor qilish" else "Ruxsat berish")
         action.setOnClickListener {
             if (current(value,token) && dialog === box) {

@@ -1,6 +1,8 @@
 package com.example.pqcmessenger.ui
 
 import android.app.Activity
+import com.example.pqcmessenger.crypto.MailStore
+import com.example.pqcmessenger.media.MediaUpload
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -68,11 +70,15 @@ internal class AttachmentPanel(
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
 
+    private val sendImage = button("Rasmni yuborish") {}.apply { visibility = View.GONE }
+    private var sending = false
+
     init {
         bar.addView(toggle, LinearLayout.LayoutParams(dp(48),dp(48)).apply { marginEnd = dp(6) })
         root.addView(panel, LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(8) })
         panel.addView(actions)
         panel.addView(note)
+        panel.addView(sendImage, LinearLayout.LayoutParams(-1,-2))
         toggle.setOnClickListener { if (panel.visibility == View.VISIBLE) clear() else menu() }
     }
 
@@ -151,7 +157,7 @@ internal class AttachmentPanel(
     }
 
     private fun update() {
-        toggle.isEnabled = current != null && launched == null
+        toggle.isEnabled = current != null && launched == null && !sending
         toggle.alpha = if (toggle.isEnabled) 1f else 0.45f
     }
 
@@ -188,7 +194,13 @@ internal class AttachmentPanel(
                         marginEnd = dp(10)
                     })
                     label.text = "${preview.width} × ${preview.height}"
-                    note.text = AttachmentLabel.size(preview.size.toLong()) + " · Rasm yuborilmaydi"
+                    note.text = AttachmentLabel.size(preview.size.toLong()) +
+                        " · Asl rasmda joylashuv ma’lumoti bo‘lishi mumkin."
+                    sendImage.visibility = View.VISIBLE
+                    sendImage.setOnClickListener {
+                        if (run == version && current == pin && !sending && !host.isFinishing && !host.isDestroyed)
+                            send(selected, preview.binding, cancel, run)
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: OutOfMemoryError) {
@@ -230,6 +242,69 @@ internal class AttachmentPanel(
         }
     }
 
+    private fun send(selected: Result, binding: PreviewBinding, cancel: CancellationSignal, run: Int) {
+        val pin = selected.request.pin
+        val ctx = host.applicationContext
+        sending = true
+        sendImage.isEnabled = false
+        toggle.isEnabled = false
+        actions.getChildAt(actions.childCount - 1).isEnabled = false
+        note.text = "Ruxsat tekshirilmoqda…"
+        fun valid() = version == run && current == pin && !host.isFinishing && !host.isDestroyed
+        query = scope.launch {
+            var submitted = false
+            var denied = false
+            try {
+                val store = MailStore(ctx, pin)
+                if (!withContext(Dispatchers.IO) { store.mediaGrant(true) != null }) {
+                    denied = true
+                    if (valid()) note.text = "Media ruxsatlarida yuborish huquqini tasdiqlang."
+                    return@launch
+                }
+                if (!valid()) return@launch
+                note.text = "Rasm shifrlanmoqda…"
+                val result = withContext(Dispatchers.IO) {
+                    val id = ImagePreview.prepare(ctx.contentResolver, selected.uri, cancel, binding, store)
+                    try {
+                        withContext(Dispatchers.Main.immediate) {
+                            check(valid())
+                            note.text = "Rasm yuborilmoqda…"
+                        }
+                        ensureActive()
+                        submitted = true
+                        store.uploadMedia(id, resume = false)
+                    } finally {
+                        if (!submitted) store.discardUnsentImage(id)
+                    }
+                }
+                if (valid()) note.text = when (result) {
+                    MediaUpload.Outcome.STORED -> "Server saqladi. Yetkazish tasdig‘i kutilmoqda."
+                    MediaUpload.Outcome.DELIVERED -> "Rasm yetkazildi."
+                    MediaUpload.Outcome.REJECTED -> "Suhbatdosh rasmni rad etdi."
+                    MediaUpload.Outcome.CANCELLED -> "Yuborish bekor qilindi."
+                    MediaUpload.Outcome.EXPIRED -> "Rasmning muddati tugadi."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (valid()) note.text = if (submitted)
+                    "Natija noma’lum. Takror yuborishdan oldin holatni tekshiring."
+                else "Yuborilmadi. Rasmni va ruxsatni tekshiring."
+            } finally {
+                if (valid()) {
+                    sending = false
+                    update()
+                    actions.getChildAt(actions.childCount - 1).isEnabled = true
+                    sendImage.isEnabled = true
+                    if (!denied) {
+                        sendImage.visibility = View.GONE
+                        sendImage.setOnClickListener(null)
+                    }
+                }
+            }
+        }
+    }
+
     private fun imageFailure(run: Int, pin: IdentityVault.Pin) {
         if (version != run || current != pin || host.isDestroyed || host.isFinishing) return
         clear()
@@ -239,6 +314,10 @@ internal class AttachmentPanel(
 
     private fun clear() {
         version++
+        sending = false
+        sendImage.visibility = View.GONE
+        sendImage.setOnClickListener(null)
+        sendImage.isEnabled = true
         query?.cancel()
         query = null
         // A provider may block on close. Never wait for it on the UI thread.

@@ -8,11 +8,12 @@ import android.os.CancellationSignal
 import java.util.concurrent.Semaphore
 
 /** A single bounded snapshot for header inspection and thumbnail decoding. */
-internal class ImagePreview(val bitmap: Bitmap, val size: Int, val width: Int, val height: Int) {
+internal class ImagePreview(val bitmap: Bitmap, val size: Int, val width: Int, val height: Int, val binding: PreviewBinding) {
     companion object {
         private val slot = Semaphore(1)
 
-        fun load(resolver: ContentResolver, uri: Uri, signal: CancellationSignal): ImagePreview {
+        private fun <T> snapshot(resolver: ContentResolver, uri: Uri, signal: CancellationSignal,
+                                 consume: (ByteArray, Int, String) -> T): T {
             check(slot.tryAcquire())
             try {
                 val bytes = ByteArray(ImagePreviewPolicy.LIMIT + 1)
@@ -33,23 +34,8 @@ internal class ImagePreview(val bitmap: Bitmap, val size: Int, val width: Int, v
                         }
                     }
                     val type = ImagePreviewPolicy.format(bytes, n, mime)
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, n, bounds)
-                    require(bounds.outMimeType == type)
-                    val sample = ImagePreviewPolicy.sample(bounds.outWidth, bounds.outHeight)
                     signal.throwIfCanceled()
-                    val options = BitmapFactory.Options().apply {
-                        inSampleSize = sample
-                        inScaled = false
-                        inPreferredConfig = Bitmap.Config.ARGB_8888
-                    }
-                    val image = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, n, options))
-                    if (signal.isCanceled || image.width !in 1..ImagePreviewPolicy.EDGE ||
-                        image.height !in 1..ImagePreviewPolicy.EDGE || image.allocationByteCount > 1048576) {
-                        image.recycle()
-                        throw IllegalArgumentException()
-                    }
-                    return ImagePreview(image, n, bounds.outWidth, bounds.outHeight)
+                    return consume(bytes, n, type)
                 } finally {
                     bytes.fill(0)
                 }
@@ -57,5 +43,36 @@ internal class ImagePreview(val bitmap: Bitmap, val size: Int, val width: Int, v
                 slot.release()
             }
         }
+
+        fun prepare(resolver: ContentResolver, uri: Uri, signal: CancellationSignal,
+                    binding: PreviewBinding, store: com.example.pqcmessenger.crypto.MailStore): ByteArray =
+            snapshot(resolver, uri, signal) { bytes, n, type ->
+                check(binding.matches(bytes, n, type))
+                signal.throwIfCanceled()
+                java.io.ByteArrayInputStream(bytes, 0, n).use {
+                    store.prepareMediaUpload(it, type, binding.filename)
+                }
+            }
+
+        fun load(resolver: ContentResolver, uri: Uri, signal: CancellationSignal): ImagePreview =
+            snapshot(resolver, uri, signal) { bytes, n, type ->
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, n, bounds)
+                require(bounds.outMimeType == type)
+                val sample = ImagePreviewPolicy.sample(bounds.outWidth, bounds.outHeight)
+                signal.throwIfCanceled()
+                val options = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inScaled = false
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                val image = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, n, options))
+                if (signal.isCanceled || image.width !in 1..ImagePreviewPolicy.EDGE ||
+                    image.height !in 1..ImagePreviewPolicy.EDGE || image.allocationByteCount > 1048576) {
+                    image.recycle()
+                    throw IllegalArgumentException()
+                }
+                ImagePreview(image, n, bounds.outWidth, bounds.outHeight, PreviewBinding(bytes,n,type))
+            }
     }
 }

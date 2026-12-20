@@ -183,6 +183,12 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
         }
     }
 
+    /** Only for a newly prepared transfer that never entered uploadMedia. */
+    fun discardUnsentImage(id: ByteArray) {
+        media().discard(id,MediaDirection.OUTGOING)
+        current { db -> db.execSQL("DELETE FROM secrets WHERE k=?",arrayOf(uploadKey(id))) }
+    }
+
     private fun <T> recovery(action: (MediaRecovery,MediaGrants,Long) -> T): T = current { db ->
         val name = "$thread/recovery-v1"
         val raw = MailDisk.read(db,name)
@@ -278,6 +284,40 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
                 if (result != MediaUpload.Outcome.STORED) forgetRecovery(record)
                 result
             } finally { reader.fill(0); writer.fill(0) }
+        }
+    }
+
+    /** One user-requested permission round. Never hold DB locks across HTTPS. */
+    suspend fun refreshMediaPermissions() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val server = checkNotNull(service())
+        fun allowed() = mediaPermissions().enabled && service() == server
+        check(allowed())
+        val (reader,writer) = mediaCredentials()
+        try {
+            suspend fun ask(plan: MediaWire.Plan, expiry: Long) =
+                MediaHttps.exchange(plan,server,reader,writer,expiry,::allowed)
+            val outgoing = if (mediaGrant(true) == null) mediaChallenge() else null
+            if (outgoing != null) {
+                ask(MediaWire.Plan.challenge(outgoing.id,outgoing.expiry,outgoing.tag),outgoing.expiry)
+            }
+            val found = ask(MediaWire.Plan.discover(),System.currentTimeMillis()/1000 + 60) as MediaWire.Discovery
+            found.item?.let { q ->
+                check(allowed())
+                val reply = mediaAnswer(q)
+                try { ask(MediaWire.Plan.reply(q.id,reply),q.expiry) }
+                finally { reply.fill(0) }
+            }
+            if (outgoing != null) {
+                val answer = ask(MediaWire.Plan.poll(outgoing.id),outgoing.expiry) as MediaWire.Poll
+                answer.tag?.let { tag ->
+                    try { check(allowed()); mediaConfirm(outgoing.id,tag) }
+                    finally { tag.fill(0) }
+                }
+            }
+            mediaPermissions()
+        } finally {
+            reader.fill(0)
+            writer.fill(0)
         }
     }
 

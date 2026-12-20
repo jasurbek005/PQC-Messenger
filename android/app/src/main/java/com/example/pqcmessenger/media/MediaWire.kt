@@ -97,6 +97,8 @@ internal object MediaWire {
             }
         }
 
+        internal fun operationId(): ByteArray = id.copyOf()
+
         fun encode(reader: ByteArray, peerWriter: ByteArray): ByteArray {
             require(reader.size == 32 && peerWriter.size == 32)
             return ByteBuffer.allocate(102 + body.size).putInt(REQUEST).put(1).put(op.code.toByte())

@@ -1,6 +1,8 @@
 package com.example.pqcmessenger
 
 import android.app.Activity
+import android.content.Intent
+import com.example.pqcmessenger.ui.AttachmentPanel
 import android.graphics.Color
 import android.graphics.Rect
 import android.os.Bundle
@@ -32,6 +34,7 @@ class MailActivity : Activity() {
     private lateinit var scroll: ScrollView
     private lateinit var input: EditText
     private lateinit var send: Button
+    private lateinit var attachments: AttachmentPanel
     private lateinit var background: CheckBox
     private lateinit var read: CheckBox
     private var active: MailStore? = null
@@ -102,6 +105,7 @@ class MailActivity : Activity() {
             filters = arrayOf(InputFilter.LengthFilter(4096))
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         }
+        attachments = AttachmentPanel(this, scope, root, bar)
         bar.addView(input, LinearLayout.LayoutParams(0,-2,1f))
         send = Button(this).apply { text = "Yuborish"; isEnabled = false }
         bar.addView(send)
@@ -276,6 +280,7 @@ class MailActivity : Activity() {
                         }
                     }
                     show(store)
+                    attachments.bind(store.pin)
                     send.isEnabled = !submitting
                     send.setOnClickListener {
                         if (submitting) return@setOnClickListener
@@ -313,6 +318,7 @@ class MailActivity : Activity() {
             } finally {
                 if (generation == epoch) {
                     send.isEnabled = false
+                    attachments.unbind()
                     if (!currentCoroutineContext().isActive) {
                         ends.clear()
                         rendered = emptyList()
@@ -332,7 +338,14 @@ class MailActivity : Activity() {
         }
     }
 
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (!attachments.result(requestCode, resultCode, data)) {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
+    }
+
     override fun onStop() {
+        attachments.unbind()
         epoch++
         render++
         active = null

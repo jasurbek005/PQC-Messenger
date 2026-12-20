@@ -1,6 +1,9 @@
 package com.example.pqcmessenger.crypto
 
 import android.content.Context
+import com.example.pqcmessenger.media.MediaGrants
+import com.example.pqcmessenger.media.MediaStoragePolicy
+import com.example.pqcmessenger.media.MediaWire
 import android.database.sqlite.SQLiteDatabase
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -112,6 +115,36 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
     ) { outgoing ->
         current { db -> if (outgoing) peer(db) else own(db) }
     }
+
+    private fun <T> grants(action: (MediaGrants, SQLiteDatabase) -> T): T = current { db ->
+        val key = "$thread/media-grants-v1"
+        val saved = MailDisk.read(db,key)
+        val ledger = try { MediaGrants(System.currentTimeMillis()/1000, saved) }
+            finally { saved?.fill(0) }
+        val result = action(ledger,db)
+        val bytes = ledger.encode()
+        try { MailDisk.save(db,key,bytes) } finally { bytes.fill(0) }
+        result
+    }
+
+    private fun <T> route(db: SQLiteDatabase, outgoing: Boolean, action: (MediaGrants.Route) -> T): T {
+        val mine = own(db)
+        try {
+            val remote = peer(db)
+            try {
+                return MediaGrants.Route(MediaStoragePolicy.fingerprint(pin.local),
+                    MediaStoragePolicy.fingerprint(pin.peer),mine,remote,outgoing).use(action)
+            } finally { remote.fill(0) }
+        } finally { mine.fill(0) }
+    }
+
+    fun mediaOptIn(value: Boolean) = grants { g,_ -> g.optIn(value) }
+    fun mediaChallenge() = grants { g,db -> route(db,true) { g.start(it) } }
+    fun mediaConfirm(q: ByteArray, reply: ByteArray) =
+        grants { g,db -> route(db,true) { g.confirm(it,q,reply) } }
+    fun mediaAnswer(challenge: MediaWire.Challenge) =
+        grants { g,db -> route(db,false) { g.answer(it,challenge) } }
+    fun mediaGrant(outgoing: Boolean) = grants { g,_ -> g.grant(outgoing) }
 
     fun offer(service: String): ByteArray = current { db ->
         require(MailDisk.permanent(service))

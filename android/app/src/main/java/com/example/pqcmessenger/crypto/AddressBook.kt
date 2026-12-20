@@ -50,7 +50,22 @@ internal class AddressBook(private val ctx: Context) {
     }
 
     fun block(item: Item) = vault.setLocalState(item.contact,LocalState.BLOCKED)
-    fun unblock(item: Item) = vault.setLocalState(item.contact,LocalState.ACTIVE)
+    fun unblock(item: Item) {
+        val pin = item.pin
+        check(item.contact.state == LocalState.BLOCKED && item.contact in vault.contacts())
+        // Persist invalidation before restoring access. A crash leaves the pin blocked.
+        MailDisk.use(ctx) { db ->
+            val key = "mail13/${pin.contact}/${pin.revision}/${pin.local}/${pin.peer}/media-grants-v1"
+            val saved = MailDisk.read(db,key)
+            val ledger = try {
+                com.example.pqcmessenger.media.MediaGrants(System.currentTimeMillis()/1000, saved)
+            } finally { saved?.fill(0) }
+            ledger.optIn(false)
+            val bytes = ledger.encode()
+            try { MailDisk.save(db,key,bytes) } finally { bytes.fill(0) }
+        }
+        vault.setLocalState(item.contact,LocalState.ACTIVE)
+    }
 
     fun beginRemoval(item: Item) {
         if (item.contact.state == LocalState.DELETING) {

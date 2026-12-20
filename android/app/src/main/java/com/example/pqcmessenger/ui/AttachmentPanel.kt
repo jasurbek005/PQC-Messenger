@@ -15,7 +15,7 @@ import com.example.pqcmessenger.crypto.AndroidIdentityVault
 import com.example.pqcmessenger.crypto.IdentityVault
 import kotlinx.coroutines.*
 
-/** Metadata-only pilot. No content stream, persistent grant, Intent forwarding or upload. */
+/** Image previews stay in memory. Documents remain metadata-only. */
 internal class AttachmentPanel(
     private val host: Activity,
     private val scope: CoroutineScope,
@@ -24,6 +24,12 @@ internal class AttachmentPanel(
 ) {
     private data class Request(val pin: IdentityVault.Pin, val image: Boolean)
     private data class Result(val request: Request, val uri: Uri)
+    private val thumbnail = ImageView(host).apply {
+        isSaveEnabled = false
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        contentDescription = "Tanlangan rasm"
+        setBackgroundResource(R.drawable.pqc_surface)
+    }
     private var current: IdentityVault.Pin? = null
     private var launched: Request? = null
     private var pending: Result? = null
@@ -88,7 +94,7 @@ internal class AttachmentPanel(
         actions.addView(button("Rasm") { pick(true) }, cell())
         actions.addView(button("Hujjat") { pick(false) }, cell())
         actions.addView(closeButton(), LinearLayout.LayoutParams(dp(48),dp(48)))
-        note.text = "2 MiB gacha · Hozircha faqat tanlash mumkin"
+        note.text = "JPEG yoki PNG · 2 MiB va 12 MP gacha"
         panel.visibility = View.VISIBLE
         toggle.contentDescription = "Menyuni yopish"
     }
@@ -107,6 +113,7 @@ internal class AttachmentPanel(
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = if (image) "image/*" else "*/*"
+            if (image) putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/jpeg", "image/png"))
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
@@ -137,6 +144,7 @@ internal class AttachmentPanel(
     }
 
     fun bind(pin: IdentityVault.Pin) {
+        if (current != null && current != pin) clear()
         current = pin
         update()
         consume()
@@ -163,6 +171,34 @@ internal class AttachmentPanel(
         panel.visibility = View.VISIBLE
         toggle.contentDescription = "Tanlovni bekor qilish"
         val app = host.applicationContext
+        if (selected.request.image) {
+            label.text = "Rasm ochilmoqda…"
+            query = scope.launch {
+                try {
+                    val preview = withContext(Dispatchers.IO) {
+                        val vault = AndroidIdentityVault.open(app)
+                        vault.requireCurrent(pin)
+                        val image = ImagePreview.load(app.contentResolver, selected.uri, cancel)
+                        vault.requireCurrent(pin)
+                        image
+                    }
+                    if (version != run || current != pin || host.isFinishing || host.isDestroyed) return@launch
+                    thumbnail.setImageBitmap(preview.bitmap)
+                    actions.addView(thumbnail, 0, LinearLayout.LayoutParams(dp(76), dp(76)).apply {
+                        marginEnd = dp(10)
+                    })
+                    label.text = "${preview.width} × ${preview.height}"
+                    note.text = AttachmentLabel.size(preview.size.toLong()) + " · Rasm yuborilmaydi"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: OutOfMemoryError) {
+                    imageFailure(run, pin)
+                } catch (_: Exception) {
+                    imageFailure(run, pin)
+                }
+            }
+            return
+        }
         query = scope.launch {
             try {
                 val info = withContext(Dispatchers.IO) {
@@ -194,11 +230,24 @@ internal class AttachmentPanel(
         }
     }
 
+    private fun imageFailure(run: Int, pin: IdentityVault.Pin) {
+        if (version != run || current != pin || host.isDestroyed || host.isFinishing) return
+        clear()
+        Toast.makeText(host, "Rasm ochilmadi. JPEG yoki PNG, 2 MiB va 12 MP gacha tanlang.",
+            Toast.LENGTH_LONG).show()
+    }
+
     private fun clear() {
         version++
         query?.cancel()
         query = null
-        signal?.cancel()
+        // A provider may block on close. Never wait for it on the UI thread.
+        signal?.let { previous ->
+            Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext, Runnable {
+                runCatching { previous.cancel() }
+            })
+        }
+        thumbnail.setImageDrawable(null)
         signal = null
         pending = null
         actions.removeAllViews()

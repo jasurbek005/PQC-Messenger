@@ -65,6 +65,17 @@ internal class MediaTransfers(
         }
     }
 
+    fun readyForUpload(transfer: ByteArray): Boolean =
+        guarded { it.stage(send,id(transfer)) == MediaStage.READY }
+
+    fun verifiedUpload(transfer: ByteArray): Pair<MediaJournal.Snapshot,Int> {
+        val t = id(transfer)
+        val saved = outgoing(t)
+        val size = keyed(true) { MediaUpload.verify(MediaContext(local,remote,t),it,saved) }
+        check(readyForUpload(t))
+        return saved to size
+    }
+
     /** Invoke only after explicit acceptance. Returns the next required index. */
     fun accept(transfer: ByteArray, body: ByteArray): Int {
         val t = id(transfer)

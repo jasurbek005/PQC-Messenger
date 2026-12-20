@@ -1,6 +1,9 @@
 package com.example.pqcmessenger.crypto
 
 import android.content.Context
+import com.example.pqcmessenger.media.MediaUpload
+import com.example.pqcmessenger.media.MediaDirection
+import com.example.pqcmessenger.media.MediaHttps
 import com.example.pqcmessenger.media.MediaGrants
 import com.example.pqcmessenger.media.MediaStoragePolicy
 import com.example.pqcmessenger.media.MediaWire
@@ -145,6 +148,65 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
     fun mediaAnswer(challenge: MediaWire.Challenge) =
         grants { g,db -> route(db,false) { g.answer(it,challenge) } }
     fun mediaGrant(outgoing: Boolean) = grants { g,_ -> g.grant(outgoing) }
+
+    /** Only after the user explicitly chooses to send. Caller owns the input stream.
+     * Run on an IO worker. Persist the ticket before the first network operation.
+     */
+    fun prepareMediaUpload(input: java.io.InputStream, mime: String, filename: String): ByteArray {
+        val grant = checkNotNull(mediaGrant(true))
+        val transfers = media()
+        val t = transfers.prepare(input,mime,filename)
+        try {
+            val ticket = MediaUpload.Ticket(t,grant.id,grant.until)
+            grants { g,db ->
+                check(ticket.matches(g.grant(true)))
+                val bytes = ticket.encode()
+                try { MailDisk.save(db,uploadKey(t),bytes) } finally { bytes.fill(0) }
+            }
+            return t
+        } catch (failure: Throwable) {
+            try { transfers.discard(t,MediaDirection.OUTGOING) }
+            catch (e: Exception) { failure.addSuppressed(e) }
+            throw failure
+        }
+    }
+
+    private fun uploadKey(t: ByteArray) = "$thread/upload-v1/" + MediaStoragePolicy.id(t)
+
+    /** No vault or SQLite lock spans a suspension. Uses reader and writer only. */
+    suspend fun uploadMedia(id: ByteArray, resume: Boolean): MediaUpload.Outcome {
+        require(id.size == 32)
+        val t = id.copyOf()
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val ticket = grants { g,db ->
+                val bytes = checkNotNull(MailDisk.read(db,uploadKey(t)))
+                val saved = try { MediaUpload.Ticket.read(bytes) } finally { bytes.fill(0) }
+                check(saved.id.contentEquals(t) && saved.matches(g.grant(true)))
+                saved
+            }
+            val transfers = media()
+            if (transfers.isDelivered(t)) return@withContext MediaUpload.Outcome.DELIVERED
+            val (snapshot,size) = transfers.verifiedUpload(t)
+            val server = checkNotNull(service())
+            val (reader,writer) = current { db ->
+                val mine = own(db)
+                try {
+                    val other = peer(db)
+                    try {
+                        check(mine.size == 96 && other.size == 64)
+                        mine.copyOfRange(0,32) to other.copyOfRange(0,32)
+                    } finally { other.fill(0) }
+                } finally { mine.fill(0) }
+            }
+            try {
+                fun allowed() = ticket.matches(mediaGrant(true)) && service() == server &&
+                    transfers.readyForUpload(t)
+                MediaUpload.run(ticket,snapshot,size,resume,::allowed,{ System.currentTimeMillis()/1000 },
+                    { plan,limit -> MediaHttps.exchange(plan,server,reader,writer,limit,::allowed) },
+                    { proof -> transfers.confirm(t,proof) })
+            } finally { reader.fill(0); writer.fill(0) }
+        }
+    }
 
     fun offer(service: String): ByteArray = current { db ->
         require(MailDisk.permanent(service))

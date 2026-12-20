@@ -1,6 +1,8 @@
 package com.example.pqcmessenger.crypto
 
 import android.content.Context
+import com.example.pqcmessenger.media.MediaRecovery
+import kotlinx.coroutines.ensureActive
 import com.example.pqcmessenger.media.MediaDownload
 import com.example.pqcmessenger.media.MediaUpload
 import com.example.pqcmessenger.media.MediaDirection
@@ -142,7 +144,10 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
         } finally { mine.fill(0) }
     }
 
-    fun mediaOptIn(value: Boolean) = grants { g,_ -> g.optIn(value) }
+    fun mediaOptIn(value: Boolean) = grants { g,db ->
+        g.optIn(value)
+        if (!value) db.execSQL("DELETE FROM secrets WHERE k=?",arrayOf("$thread/recovery-v1"))
+    }
     fun mediaChallenge() = grants { g,db -> route(db,true) { g.start(it) } }
     fun mediaConfirm(q: ByteArray, reply: ByteArray) =
         grants { g,db -> route(db,true) { g.confirm(it,q,reply) } }
@@ -172,10 +177,70 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
         }
     }
 
+    private fun <T> recovery(action: (MediaRecovery,MediaGrants,Long) -> T): T = current { db ->
+        val name = "$thread/recovery-v1"
+        val raw = MailDisk.read(db,name)
+        val state = MailDisk.read(db,"$thread/media-grants-v1")
+        try {
+            val now = System.currentTimeMillis()/1000
+            val grants = MediaGrants(now,state)
+            val queue = MediaRecovery(raw)
+            queue.prune(now,grants::grant)
+            val result = action(queue,grants,now)
+            if (queue.items().isEmpty()) {
+                if (raw != null) db.execSQL("DELETE FROM secrets WHERE k=?",arrayOf(name))
+            } else {
+                val bytes = queue.encode()
+                try { if (!bytes.contentEquals(raw)) MailDisk.save(db,name,bytes) }
+                finally { bytes.fill(0) }
+            }
+            result
+        } finally { raw?.fill(0); state?.fill(0) }
+    }
+
+    private fun forgetRecovery(record: MediaRecovery.Item) = recovery { queue,_,_ -> queue.remove(record) }
+
+    /** Caller explicitly starts a send. Merely preparing a file never enqueues it. */
+    suspend fun uploadMedia(id: ByteArray, resume: Boolean): MediaUpload.Outcome {
+        require(id.size == 32)
+        val t = id.copyOf()
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            MediaRecovery.exclusive(t) { uploadOnce(t,resume) }
+        }
+    }
+
+    /** One pass per foreground relay connection. No retry of an unknown reservation. */
+    suspend fun recoverMedia() {
+        val pending = recovery { queue,_,_ -> queue.items() }
+        for (item in pending) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            try {
+                MediaRecovery.exclusive(item.id) {
+                    if (!recovery { queue,_,_ -> queue.contains(item) }) return@exclusive
+                    if (item.outgoing) uploadOnce(item.id,true)
+                    else incomingMedia { grant,sink,now,allowed,ask ->
+                        check(item.valid(now(),grant))
+                        val invite = MediaDownload.Invitation.inspect(item.offer(),grant,now(),sink::inspect)
+                        MediaDownload.decide(invite,MediaDownload.Decision.ACCEPT,grant,sink,now,allowed,ask)
+                        forgetRecovery(item)
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: MediaHttps.Failed) {
+                if (e.status == 429 || e.status >= 500 || e.reason == MediaHttps.Failure.NETWORK) return
+                if (e.status in listOf(404,409,410) || e.reason == MediaHttps.Failure.INVALID)
+                    forgetRecovery(item)
+            } catch (_: Exception) {
+                // Storage, changed trust or integrity fault. Stop this pass without deleting data.
+                return
+            }
+        }
+    }
+
     private fun uploadKey(t: ByteArray) = "$thread/upload-v1/" + MediaStoragePolicy.id(t)
 
     /** No vault or SQLite lock spans a suspension. Uses reader and writer only. */
-    suspend fun uploadMedia(id: ByteArray, resume: Boolean): MediaUpload.Outcome {
+    private suspend fun uploadOnce(id: ByteArray, resume: Boolean): MediaUpload.Outcome {
         require(id.size == 32)
         val t = id.copyOf()
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -186,16 +251,26 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
                 saved
             }
             val transfers = media()
-            if (transfers.isDelivered(t)) return@withContext MediaUpload.Outcome.DELIVERED
+            if (transfers.isDelivered(t)) {
+                recovery { queue,_,_ -> queue.items().firstOrNull { it.outgoing && it.id.contentEquals(t) }?.let(queue::remove) }
+                return@withContext MediaUpload.Outcome.DELIVERED
+            }
             val (snapshot,size) = transfers.verifiedUpload(t)
             val server = checkNotNull(service())
             val (reader,writer) = mediaCredentials()
             try {
                 fun allowed() = ticket.matches(mediaGrant(true)) && service() == server &&
                     transfers.readyForUpload(t)
-                MediaUpload.run(ticket,snapshot,size,resume,::allowed,{ System.currentTimeMillis()/1000 },
+                val record = recovery { queue,g,now ->
+                    val grant = checkNotNull(g.grant(true))
+                    check(ticket.matches(grant))
+                    MediaRecovery.Item(t,grant,null,now).also(queue::add)
+                }
+                val result = MediaUpload.run(ticket,snapshot,size,resume,::allowed,{ System.currentTimeMillis()/1000 },
                     { plan,limit -> MediaHttps.exchange(plan,server,reader,writer,limit,::allowed) },
                     { proof -> transfers.confirm(t,proof) })
+                if (result != MediaUpload.Outcome.STORED) forgetRecovery(record)
+                result
             } finally { reader.fill(0); writer.fill(0) }
         }
     }
@@ -240,7 +315,19 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
     /** Called only for the exact invitation selected by the user. No implicit default. */
     suspend fun decideMedia(invite: MediaDownload.Invitation, decision: MediaDownload.Decision) =
         incomingMedia { grant,sink,now,allowed,ask ->
-            MediaDownload.decide(invite,decision,grant,sink,now,allowed,ask)
+            MediaRecovery.exclusive(invite.id) {
+                val record = recovery { queue,g,time ->
+                    val fresh = checkNotNull(g.grant(false))
+                    check(invite.matches(fresh))
+                    val row = MediaRecovery.Item(invite.id,fresh,invite.snapshot(),time)
+                    if (decision == MediaDownload.Decision.ACCEPT) queue.add(row)
+                    else queue.items().firstOrNull { !it.outgoing && it.key == row.key }?.let(queue::remove)
+                    row
+                }
+                val result = MediaDownload.decide(invite,decision,grant,sink,now,allowed,ask)
+                forgetRecovery(record)
+                result
+            }
         }
 
     fun offer(service: String): ByteArray = current { db ->

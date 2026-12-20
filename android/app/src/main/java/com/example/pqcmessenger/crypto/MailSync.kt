@@ -43,14 +43,28 @@ internal class MailSync(private val store: MailStore) {
     ) {
         val service = checkNotNull(store.service())
         var backoff = 1000L
+        var nextRecovery = 0L
         val ok = byteArrayOf(0)
         while (true) {
             currentCoroutineContext().ensureActive()
             status("Ulanmoqda…")
             val wire = Wire()
             val socket = InternetRelay.mail(service, wire)
+            var recovery: Job? = null
             try {
                 if (!wire.ask(socket, store.register()).contentEquals(ok)) throw IOException()
+                // Do not launch media work from the background text job.
+                val elapsed = android.os.SystemClock.elapsedRealtime()
+                if (!background) {
+                    val wait = (nextRecovery - elapsed).coerceAtLeast(0L)
+                    recovery = CoroutineScope(currentCoroutineContext()).launch(Dispatchers.IO) {
+                        delay(wait)
+                        nextRecovery = android.os.SystemClock.elapsedRealtime() + 60_000L
+                        try { store.recoverMedia() }
+                        catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { /* Media failure must not interrupt text sync. */ }
+                    }
+                }
                 var cycles = 0
                 while (true) {
                     currentCoroutineContext().ensureActive()
@@ -100,6 +114,7 @@ internal class MailSync(private val store: MailStore) {
                 status("Aloqa uzildi • Avtomatik qayta ulanadi")
             } finally {
                 socket.cancel()
+                recovery?.cancelAndJoin()
             }
             delay(backoff + Random.nextLong(500))
             backoff = minOf(60_000L, backoff * 2)

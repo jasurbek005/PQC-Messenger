@@ -8,6 +8,17 @@ internal enum class MediaStage { ENCODING, RECEIVING, READY, PROOF_RESERVED, PRO
 
 internal object MediaStoragePolicy {
     const val BUDGET = 32 * 1024 * 1024
+    // Account for ciphertext and receipt overhead. Keep room for an outgoing reservation.
+    const val INCOMING_SCOPE_BUDGET = BUDGET / 2
+    class IncomingLimit : IllegalStateException("Incoming media quota reached")
+
+    fun checkIncoming(total: Long, scoped: Long, size: Int) {
+        require(scoped >= 0 && total >= scoped)
+        val need = reserveBytes(size)
+        if (total > BUDGET - reserveBytes(MediaLimits.MAX_FILE) - need ||
+            scoped > INCOMING_SCOPE_BUDGET - need) throw IncomingLimit()
+    }
+
     const val MAX_UNFINISHED = 2
     const val MAX_SCOPE_IDS = 4096
     const val MAX_IDS = 32768

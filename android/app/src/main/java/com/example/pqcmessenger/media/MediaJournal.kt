@@ -43,7 +43,12 @@ internal class MediaJournal private constructor(private val db: SQLiteDatabase) 
         check(number("SELECT COUNT(*) FROM transfers WHERE scope=?", scope.hash) < MediaStoragePolicy.MAX_SCOPE_IDS)
         check(number("SELECT COUNT(*) FROM transfers WHERE scope=? AND stage IN ('ENCODING','RECEIVING')",
             scope.hash) < MediaStoragePolicy.MAX_UNFINISHED)
-        check(number("SELECT COALESCE(SUM(reserved),0) FROM transfers") + reserved <= MediaStoragePolicy.BUDGET)
+        val total = number("SELECT COALESCE(SUM(reserved),0) FROM transfers")
+        if (scope.direction == MediaDirection.INCOMING) {
+            val scoped = number("SELECT COALESCE(SUM(reserved),0) FROM transfers WHERE scope=?",scope.hash)
+            MediaStoragePolicy.checkIncoming(total,scoped,size)
+        }
+        check(total + reserved <= MediaStoragePolicy.BUDGET)
         db.execSQL("INSERT INTO transfers(id,scope,contact,stage,size,next,reserved,manifest) VALUES(?,?,?,?,?,0,?,?)",
             arrayOf(id, scope.hash, scope.contactHash, stage.name, size, reserved, manifest))
     }

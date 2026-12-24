@@ -150,6 +150,8 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
         finally { saved?.fill(0) }
     }
 
+    fun initializeMediaForChat() = grants { ledger,_ -> ledger.initializeForChat() }
+
     fun mediaOptIn(value: Boolean) = grants { g,db ->
         g.optIn(value)
         if (!value) db.execSQL("DELETE FROM secrets WHERE k=?",arrayOf("$thread/recovery-v1"))
@@ -238,6 +240,11 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: MediaStoragePolicy.IncomingLimit) {
+                // No chunk was requested. An inbox refresh can retry after space is available.
+                if (item.outgoing) throw e
+                forgetRecovery(item)
+            }
             catch (e: MediaHttps.Failed) {
                 if (e.status == 429 || e.status >= 500 || e.reason == MediaHttps.Failure.NETWORK) return
                 if (e.status in listOf(404,409,410) || e.reason == MediaHttps.Failure.INVALID)
@@ -367,7 +374,7 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
         items
     }
 
-    /** Called only for the exact invitation selected by the user. No implicit default. */
+    /** The foreground policy supplies the decision for this authenticated invitation. */
     suspend fun decideMedia(invite: MediaDownload.Invitation, decision: MediaDownload.Decision) =
         incomingMedia { grant,sink,now,allowed,ask ->
             MediaRecovery.exclusive(invite.id) {
@@ -384,9 +391,14 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
                     else queue.items().firstOrNull { !it.outgoing && it.key == row.key }?.let(queue::remove)
                     row
                 }
-                val result = MediaDownload.decide(invite,decision,grant,sink,now,allowed,ask)
-                forgetRecovery(record)
-                result
+                try {
+                    val result = MediaDownload.decide(invite,decision,grant,sink,now,allowed,ask)
+                    forgetRecovery(record)
+                    result
+                } catch (limit: MediaStoragePolicy.IncomingLimit) {
+                    forgetRecovery(record)
+                    throw limit
+                }
             }
         }
 
@@ -407,6 +419,8 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
         val old = MailDisk.read(db, "$thread/peer")
         require(old == null || old.contentEquals(remote))
         require(!remote.copyOfRange(32,64).contentEquals(own(db).copyOfRange(64,96)))
+        // Existing contacts have no marker. Replaying the same pairing must not create one.
+        if (old == null) MailDisk.save(db,"$thread/background-first-v1",byteArrayOf(1))
         MailDisk.save(db, "$thread/peer", remote)
         MailDisk.save(db, "$thread/server", service.toByteArray())
     }
@@ -468,6 +482,20 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
         val tag = seal(SecretKeySpec(peer(db),32,32,"AES"), binding(false,id,digest),
             byteArrayOf(stage.toByte()))
         return byteArrayOf((stage+3).toByte()) + rawId(id) + digest + tag
+    }
+
+    fun claimFirstBackgroundSetup() = current { db ->
+        val key = "$thread/background-first-v1"
+        val pending = MailDisk.read(db,key)
+        if (pending != null) db.execSQL("DELETE FROM secrets WHERE k=?",arrayOf(key))
+        pending?.singleOrNull() == 1.toByte()
+    }
+
+    fun initializeReceiptsForChat() = current { db ->
+        val key = "$thread/share"
+        com.example.pqcmessenger.ChatDefaults.initialReceipts(MailDisk.read(db,key)) {
+            MailDisk.save(db,key,byteArrayOf(1))
+        }
     }
 
     fun shareRead() = current { MailDisk.read(it,"$thread/share")?.firstOrNull() == 1.toByte() }

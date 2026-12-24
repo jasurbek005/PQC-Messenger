@@ -1,6 +1,8 @@
 package com.example.pqcmessenger.ui
 
 import android.app.Activity
+import android.widget.Toast
+import com.example.pqcmessenger.media.MediaStoragePolicy
 import com.example.pqcmessenger.crypto.MailStore
 import com.example.pqcmessenger.media.MediaDownload
 import kotlinx.coroutines.*
@@ -17,26 +19,38 @@ internal class MediaPermissionPanel(
     fun bind(value: MailStore) {
         unbind()
         job = scope.launch {
+            var initialize = true
+            var quotaShown = false
             var pending = 0
             var failures = 0
             while (isActive && !host.isFinishing && !host.isDestroyed) {
                 try {
                     val state = withContext(Dispatchers.IO) {
                         rounds.withLock {
-                            if (!value.mediaPermissions().enabled) value.mediaOptIn(true)
-                            val before = value.mediaPermissions()
-                            if (before.sendingUntil == null || before.receivingUntil == null)
+                            val before = if (initialize) value.initializeMediaForChat() else value.mediaPermissions()
+                            initialize = false
+                            if (before.enabled && (before.sendingUntil == null || before.receivingUntil == null))
                                 value.refreshMediaPermissions()
                             else before
                         }
                     }
+                    if (!state.enabled) return@launch
                     val ready = state.sendingUntil != null && state.receivingUntil != null
                     if (state.receivingUntil != null) {
                         val items = value.mediaInbox()
                         for (item in items) {
                             ensureActive()
                             if (host.isFinishing || host.isDestroyed) return@launch
-                            val result = value.decideMedia(item, MediaDownload.Decision.ACCEPT)
+                            val result = try {
+                                value.decideMedia(item, MediaDownload.Decision.ACCEPT)
+                            } catch (_: MediaStoragePolicy.IncomingLimit) {
+                                ensureActive()
+                                if (!quotaShown && !host.isFinishing && !host.isDestroyed) {
+                                    Toast.makeText(host,"Media limiti sabab ayrim fayllar yuklanmadi.",Toast.LENGTH_LONG).show()
+                                    quotaShown = true
+                                }
+                                continue
+                            }
                             ensureActive()
                             if (result == MediaDownload.Outcome.RECEIPT_ACKNOWLEDGED) {
                                 onTransfer()

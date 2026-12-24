@@ -270,24 +270,23 @@ class MailActivity : Activity() {
                     val sync = MailSync(store)
                     active = store
                     syncNow = sync
+                    var firstBackground = false
                     val automatic = withContext(Dispatchers.IO) {
                         val app = applicationContext
                         ChatDefaults.enable(
-                            background = { MailJobs.enabled(app,store.pin) || MailJobs.configure(app,store.pin,true) },
-                            receipts = {
-                                if (!store.shareRead()) store.shareRead(true)
-                                store.shareRead()
-                            }
+                            background = {
+                                firstBackground = store.claimFirstBackgroundSetup()
+                                ChatDefaults.backgroundForChat(firstBackground,MailJobs.enabled(app,store.pin)) {
+                                    MailJobs.configure(app,store.pin,true)
+                                }
+                            },
+                            receipts = { store.initializeReceiptsForChat() }
                         )
                     }
                     if (generation != epoch) return@withLock
                     receiptsReady = automatic.receipts
-                    if (!automatic.background || !automatic.receipts) {
-                        val message = listOfNotNull(
-                            if (!automatic.background) "Fon rejimi yoqilmadi (12 tagacha kontakt)." else null,
-                            if (!automatic.receipts) "Ko‘rildi tasdig‘i yoqilmadi." else null
-                        ).joinToString(" ")
-                        Toast.makeText(this@MailActivity,message,Toast.LENGTH_LONG).show()
+                    if (firstBackground && !automatic.background) {
+                        Toast.makeText(this@MailActivity,"Fon rejimi yoqilmadi.",Toast.LENGTH_LONG).show()
                     }
                     show(store)
                     attachments.bind(store.pin)

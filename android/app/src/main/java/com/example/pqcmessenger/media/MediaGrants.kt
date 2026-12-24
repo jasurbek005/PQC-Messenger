@@ -75,6 +75,12 @@ internal class MediaGrants(private val now: Long, saved: ByteArray?) {
     fun permissions() = Permissions(enabled, grant(true)?.until, grant(false)?.until,
         sent?.takeIf { it.answer == null }?.expiry)
 
+    // Probing a grant may persist an empty ledger. Only optIn(false) sets cutoff.
+    fun initializeForChat(): Permissions {
+        if (!enabled && cutoff == 0L) optIn(true)
+        return permissions()
+    }
+
     fun optIn(value: Boolean) {
         if (!value) {
             retire(sent)

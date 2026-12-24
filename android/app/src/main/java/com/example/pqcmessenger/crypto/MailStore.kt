@@ -1,6 +1,7 @@
 package com.example.pqcmessenger.crypto
 
 import android.content.Context
+import com.example.pqcmessenger.media.LargeMediaChannel
 import com.example.pqcmessenger.media.MediaRecovery
 import kotlinx.coroutines.ensureActive
 import com.example.pqcmessenger.media.MediaDownload
@@ -154,6 +155,7 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
 
     fun mediaOptIn(value: Boolean) = grants { g,db ->
         g.optIn(value)
+        updateLargeLedger(db) { it.optIn(value) }
         if (!value) db.execSQL("DELETE FROM secrets WHERE k=?",arrayOf("$thread/recovery-v1"))
     }
     fun mediaChallenge() = grants { g,db -> route(db,true) { g.start(it) } }
@@ -335,6 +337,77 @@ internal class MailStore(private val ctx: Context, val pin: IdentityVault.Pin) {
             reader.fill(0)
             writer.fill(0)
         }
+    }
+
+    private fun <T> updateLargeLedger(db:SQLiteDatabase, action:(MediaGrants)->T):T {
+        val name="$thread/media-grants-v2"
+        val raw=MailDisk.read(db,name)
+        val ledger=try { MediaGrants(System.currentTimeMillis()/1000,raw,true) } finally { raw?.fill(0) }
+        val result=action(ledger)
+        val encoded=ledger.encode()
+        try { MailDisk.save(db,name,encoded) } finally { encoded.fill(0) }
+        return result
+    }
+
+    private fun <T> largeLedger(action:(MediaGrants,SQLiteDatabase)->T):T = current { db ->
+        val raw=MailDisk.read(db,"$thread/media-grants-v1")
+        try { check(MediaGrants(System.currentTimeMillis()/1000,raw).permissions().enabled) }
+        finally { raw?.fill(0) }
+        updateLargeLedger(db) { ledger ->
+            check(ledger.initializeForChat().enabled)
+            action(ledger,db)
+        }
+    }
+
+    // Independent V2 negotiation. Called explicitly on a foreground IO worker only.
+    fun refreshLargePermissions(active:()->Unit) {
+        val server=checkNotNull(service())
+        fun guard() { active(); check(service()==server && mediaPermissions().enabled) }
+        guard()
+        val (reader,writer)=mediaCredentials()
+        try {
+            fun ask(p:MediaWire.Plan,expiry:Long)=LargeMediaChannel.control(p,reader,writer) { frame ->
+                MediaHttps.largePost(server,frame,{
+                    guard()
+                    check(System.currentTimeMillis()/1000 < expiry)
+                })
+            }
+            val challenge=largeLedger { g,db ->
+                if(g.grant(true)==null) route(db,true){ g.start(it) } else null
+            }
+            if(challenge!=null) ask(MediaWire.Plan.challenge(challenge.id,challenge.expiry,challenge.tag),challenge.expiry)
+            val found=ask(MediaWire.Plan.discover(),System.currentTimeMillis()/1000+60) as MediaWire.Discovery
+            found.item?.let { q ->
+                guard()
+                val reply=largeLedger { g,db -> route(db,false){ g.answer(it,q) } }
+                try { ask(MediaWire.Plan.reply(q.id,reply),q.expiry) } finally { reply.fill(0) }
+            }
+            if(challenge!=null) {
+                val poll=ask(MediaWire.Plan.poll(challenge.id),challenge.expiry) as MediaWire.Poll
+                poll.tag?.let { answer ->
+                    try {
+                        guard()
+                        largeLedger { g,db -> route(db,true){ g.confirm(it,challenge.id,answer) } }
+                    } finally { answer.fill(0) }
+                }
+            }
+        } finally { reader.fill(0); writer.fill(0) }
+    }
+
+    fun <T> withLargeChannel(outgoing:Boolean,active:()->Unit,action:(LargeMediaChannel)->T):T {
+        active()
+        val server=checkNotNull(service())
+        val grant=largeLedger { g,_ -> checkNotNull(g.grant(outgoing)) }
+        val (reader,writer)=mediaCredentials()
+        return LargeMediaChannel(server,reader,writer,grant,outgoing) {
+            active()
+            check(service()==server && mediaPermissions().enabled)
+            current { db ->
+                val raw=MailDisk.read(db,"$thread/media-grants-v2")
+                try { MediaGrants(System.currentTimeMillis()/1000,raw,true).grant(outgoing) }
+                finally { raw?.fill(0) }
+            }
+        }.use(action)
     }
 
     private fun mediaCredentials() = current { db ->

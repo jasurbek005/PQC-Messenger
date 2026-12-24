@@ -55,7 +55,10 @@ internal object MediaHttps {
         return all.firstOrNull()
     }
 
-    internal fun parse(plan: MediaWire.Plan, response: Response): MediaWire.Result = response.use { r ->
+    internal fun parse(plan: MediaWire.Plan, response: Response): MediaWire.Result =
+        readBounded(response,plan::decode)
+
+    private fun <T> readBounded(response:Response, decode:(ByteArray)->T):T = response.use { r ->
         val code = r.code()
         valid(code in setOf(200,400,401,404,405,409,410,413,415,429) || code in 500..599)
         valid(r.single("Content-Encoding") == null)
@@ -97,10 +100,39 @@ internal object MediaHttps {
                 throw Failed(Failure.HTTP, code, seconds)
             }
             val packet = bytes.copyOf(n)
-            try { plan.decode(packet) }
+            try { decode(packet) }
             catch (_: IllegalArgumentException) { throw Failed(Failure.INVALID) }
             finally { packet.fill(0) }
         } finally { bytes.fill(0) }
+    }
+
+    internal fun largeRequest(service:String, frame:ByteArray):Request {
+        valid(frame.size in 102..MediaWire.CAP && frame[4].toInt()==2)
+        return request(service,frame).newBuilder()
+            .url("https://$HOST/functions/v1/pqc-media-v2/v2").build()
+    }
+
+    /** Worker thread only. Retry only explicit backpressure, never ambiguous failures. */
+    internal fun largePost(service:String, frame:ByteArray, guard:()->Unit,
+                           pause:(Long)->Unit={ Thread.sleep(it) },
+                           send:(Request)->Response={ client.newCall(it).execute() }):ByteArray {
+        try {
+            guard()
+            val request=largeRequest(service,frame)
+            for(attempt in 0..2) {
+                guard()
+                val reply=try {
+                    readBounded(send(request)) { it.copyOf() }
+                } catch(e:Failed) {
+                    if(e.status!=429 || attempt==2 || e.retrySeconds !in 1L..60L) throw e
+                    repeat(e.retrySeconds.toInt()) { guard(); pause(1000L) }
+                    continue
+                }
+                try { guard(); return reply }
+                catch(e:Throwable) { reply.fill(0); throw e }
+            }
+            throw Failed(Failure.NETWORK)
+        } finally { frame.fill(0) }
     }
 
     private suspend fun post(plan: MediaWire.Plan, request: Request): MediaWire.Result = coroutineScope {

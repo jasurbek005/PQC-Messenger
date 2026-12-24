@@ -11,7 +11,7 @@ import javax.crypto.spec.SecretKeySpec
  */
 internal class MediaSupport(
     sender: ByteArray, recipient: ByteArray, senderWriter: ByteArray,
-    recipientWriter: ByteArray, challengeId: ByteArray, val expiry: Long
+    recipientWriter: ByteArray, challengeId: ByteArray, val expiry: Long, large:Boolean = false
 ) {
     private val q = challengeId.copyOf()
     private val header: ByteArray
@@ -19,9 +19,9 @@ internal class MediaSupport(
         require(listOf(sender,recipient,senderWriter,recipientWriter,q).all { it.size == 32 })
         require(!sender.contentEquals(recipient) && !senderWriter.contentEquals(recipientWriter))
         require(q.any { it.toInt() != 0 } && expiry in 1..(Long.MAX_VALUE - 604200))
-        val limits = ByteBuffer.allocate(18).putLong(expiry).putInt(MediaLimits.MAX_FILE)
-            .putInt(MediaLimits.CHUNK).putShort(MediaLimits.MAX_CHUNKS.toShort()).array()
-        header = "PQCM/media/support/1".toByteArray(Charsets.US_ASCII) + sender + recipient +
+        val limits = ByteBuffer.allocate(18).putLong(expiry).putInt(if(large) 104857600 else MediaLimits.MAX_FILE)
+            .putInt(MediaLimits.CHUNK).putShort((if(large) 800 else MediaLimits.MAX_CHUNKS).toShort()).array()
+        header = (if(large) "PQCM/media/support/2" else "PQCM/media/support/1").toByteArray(Charsets.US_ASCII) + sender + recipient +
             MediaCrypto.hash(senderWriter) + MediaCrypto.hash(recipientWriter) + q + limits
     }
 

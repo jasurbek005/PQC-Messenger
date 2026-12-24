@@ -6,7 +6,8 @@ import java.security.MessageDigest
 /** One encrypted MailDisk value per pin. Mutate only inside a current-pin transaction.
  * A grant authorizes negotiation of media, never acceptance of a particular file.
  */
-internal class MediaGrants(private val now: Long, saved: ByteArray?) {
+internal class MediaGrants(private val now: Long, saved: ByteArray?, private val large:Boolean=false) {
+    private val format=if(large) 2 else 1
     private class Row(val q: ByteArray, val expiry: Long, val tag: ByteArray,
                       var answer: ByteArray? = null)
     private class Dead(val q: ByteArray, val until: Long)
@@ -25,7 +26,7 @@ internal class MediaGrants(private val now: Long, saved: ByteArray?) {
             fun byte() = b.get().toInt() and 255
             fun bytes() = ByteArray(32).also { b.get(it) }
             fun id() = bytes().also { require(it.any { v -> v.toInt() != 0 }) }
-            require(byte() == 1)
+            require(byte() == format)
             enabled = when (byte()) { 0 -> false; 1 -> true; else -> error("Invalid opt-in") }
             val last = b.long
             require(last in 1..now)
@@ -95,7 +96,7 @@ internal class MediaGrants(private val now: Long, saved: ByteArray?) {
     fun encode(): ByteArray {
         val b = ByteBuffer.allocate(4096)
         try {
-            b.put(1).put(if (enabled) 1 else 0).putLong(now).putLong(cutoff)
+            b.put(format.toByte()).put(if (enabled) 1 else 0).putLong(now).putLong(cutoff)
             fun write(r: Row?) {
                 if (r == null) { b.put(0); return }
                 b.put(if (r.answer == null) 1 else 2).put(r.q).putLong(r.expiry).put(r.tag)
@@ -122,7 +123,7 @@ internal class MediaGrants(private val now: Long, saved: ByteArray?) {
             val q = MediaContext.newTransferId()
             fresh(q)
             val expiry = now + 600
-            Row(q,expiry,route.support(q,expiry).challenge(route.forward,now)).also { sent = it }
+            Row(q,expiry,route.support(q,expiry,large).challenge(route.forward,now)).also { sent = it }
         }
         check(r.answer == null)
         return MediaWire.Challenge(r.q.copyOf(),r.expiry,r.tag.copyOf())
@@ -134,7 +135,7 @@ internal class MediaGrants(private val now: Long, saved: ByteArray?) {
         check(r.answer == null && r.q.contentEquals(id))
         require(reply.size == 32)
         val answer = reply.copyOf()
-        route.support(r.q,r.expiry).verify(route.forward,route.reverse,r.tag,answer,now)
+        route.support(r.q,r.expiry,large).verify(route.forward,route.reverse,r.tag,answer,now)
         r.answer = answer
     }
 
@@ -151,7 +152,7 @@ internal class MediaGrants(private val now: Long, saved: ByteArray?) {
             return checkNotNull(old.answer).copyOf()
         }
         fresh(q)
-        val reply = route.support(q,expiry).reply(route.forward,route.reverse,tag,now)
+        val reply = route.support(q,expiry,large).reply(route.forward,route.reverse,tag,now)
         received = Row(q,expiry,tag,reply)
         return reply.copyOf()
     }
@@ -175,7 +176,7 @@ internal class MediaGrants(private val now: Long, saved: ByteArray?) {
         private val rw = if (outgoing) theirs else mine
         val forward = if (outgoing) remote.copyOfRange(32,64) else own.copyOfRange(64,96)
         val reverse = if (outgoing) own.copyOfRange(64,96) else remote.copyOfRange(32,64)
-        fun support(q: ByteArray, expiry: Long) = MediaSupport(sender,recipient,sw,rw,q,expiry)
+        fun support(q: ByteArray, expiry: Long, large:Boolean=false) = MediaSupport(sender,recipient,sw,rw,q,expiry,large)
         override fun close() {
             mine.fill(0); theirs.fill(0); forward.fill(0); reverse.fill(0)
         }
